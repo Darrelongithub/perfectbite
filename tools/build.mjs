@@ -15,6 +15,8 @@ import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
+import { createConnection } from 'node:net';
+import { spawn } from 'node:child_process';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
@@ -197,12 +199,52 @@ function devServer(apiPort) {
   return server;
 }
 
+function isPortOpen(port, host = '127.0.0.1', timeoutMs = 400) {
+  return new Promise((resolve) => {
+    const socket = createConnection({ port, host });
+    const done = (open) => {
+      socket.destroy();
+      resolve(open);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
+}
+
 /* -------------------------------------------------------------------------- */
 if (watch) {
+  const apiPort = Number(process.env.API_PORT ?? 8788);
   const ctx = await context(options);
   const result = await ctx.rebuild();
   await emit(result);
-  devServer(Number(process.env.API_PORT ?? 8788));
+
+  let wranglerChild = null;
+  if (!process.argv.includes('--no-api') && !(await isPortOpen(apiPort))) {
+    const wranglerBin = join(root, 'node_modules', '.bin', 'wrangler');
+    wranglerChild = spawn(
+      wranglerBin,
+      ['pages', 'dev', 'dist', '--port', String(apiPort), '--ip', '127.0.0.1'],
+      { cwd: root, stdio: 'inherit' },
+    );
+    const cleanup = () => {
+      if (wranglerChild && !wranglerChild.killed) {
+        wranglerChild.kill('SIGTERM');
+      }
+    };
+    process.once('exit', cleanup);
+    process.once('SIGINT', () => {
+      cleanup();
+      process.exit(0);
+    });
+    process.once('SIGTERM', () => {
+      cleanup();
+      process.exit(0);
+    });
+  }
+
+  devServer(apiPort);
   await ctx.watch();
   console.log('watching src/ …');
 } else {

@@ -57,6 +57,28 @@ const waitHealthy = async (base, server, logs) => {
 let server;
 let logs = '';
 try {
+  // Regression guard: ensure `db:local` (used by `npm run dev`) cleanly upgrades
+  // pre-existing local D1 databases that already have 0001/0003 columns (e.g.
+  // `orders.utm_source`) without `_schema_migrations` rows.
+  const wranglerBin = join(
+    root,
+    'node_modules',
+    '.bin',
+    process.platform === 'win32' ? 'wrangler.cmd' : 'wrangler',
+  );
+  runSync(process.execPath, [join(root, 'tools/db-local.mjs'), '--reset', '--no-seed']);
+  runSync(wranglerBin, [
+    'd1',
+    'execute',
+    'perfectbite',
+    '--local',
+    '--command',
+    'DROP TABLE IF EXISTS _schema_migrations; DROP TABLE IF EXISTS owner_credentials;',
+  ]);
+  const legacyUpgradeOut = runSync(process.execPath, [join(root, 'tools/db-local.mjs')]);
+  assert.match(legacyUpgradeOut, /0003_reviews_attribution\.sql … already applied/);
+  assert.match(legacyUpgradeOut, /0006_production_features\.sql … done/);
+
   runSync(process.execPath, [join(root, 'tools/db-local.mjs'), '--reset', '--prod']);
   const port = await getPort();
   const base = `http://127.0.0.1:${port}`;

@@ -1,0 +1,65 @@
+{
+  "generatedAt": "2026-11-28T08:35:09.858Z",
+  "source": "reference/perfectbite-v2.html",
+  "sourceBytes": 717649,
+  "fonts": [
+    {
+      "family": "Zilla Slab",
+      "weight": "600",
+      "name": "zilla-slab-600.woff2",
+      "bytes": 26472
+    },
+    {
+      "family": "Zilla Slab",
+      "weight": "700",
+      "name": "zilla-slab-700.woff2",
+      "bytes": 26100
+    },
+    {
+      "family": "Barlow",
+      "weight": "400",
+      "name": "barlow-400.woff2",
+      "bytes": 22196
+    },
+    {
+      "family": "Barlow",
+      "weight": "500",
+      "name": "barlow-500.woff2",
+      "bytes": 22008
+    },
+    {
+      "family": "Barlow",
+      "weight": "600",
+      "name": "barlow-600.woff2",
+      "bytes": 22772
+    },
+    {
+      "family": "Barlow",
+      "weight": "700",
+      "name": "barlow-700.woff2",
+      "bytes": 22788
+    }
+  ],
+  "images": [
+    {
+      "name": "cheese",
+      "file": "cheese.jpg",
+      "bytes": 124149
+    },
+    {
+      "name": "classic",
+      "file": "classic.jpg",
+      "bytes": 41057
+    },
+    {
+      "name": "chilli",
+      "file": "chilli.jpg",
+      "bytes": 24330
+    },
+    {
+      "name": "logo",
+      "file": "logo.png",
+      "bytes": 133388
+    }
+  ]
+}

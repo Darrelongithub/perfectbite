@@ -1,0 +1,329 @@
+/**
+ * Public storefront endpoints. No session, no secrets, no cross-customer data.
+ */
+import { ok, readJson, badRequest, notFound, clientIp, assertSameOrigin } from '../http';
+import { buildBootstrap } from '../bootstrap';
+import {
+  listAreas,
+  listProducts,
+  meatAvailability,
+  normalizePhone,
+  priceCart,
+  resolveCoupon,
+  toPublicProduct
+} from '../catalog';
+import { group, type Handler } from '../route';
+import { createOrder, audit } from '../orders';
+import { enforce, LIMITS } from '../ratelimit';
+import { isDemo } from '../crypto';
+
+/* -------------------------------------------------------------------------- */
+/* GET /api/bootstrap                                                         */
+/* -------------------------------------------------------------------------- */
+const bootstrap: Handler = async ({ env }) => {
+  const body = await buildBootstrap(env);
+  const etag = `"${await shortHash(JSON.stringify(body))}"`;
+  return ok(body, { cacheSeconds: 5, headers: { etag } });
+};
+
+async function shortHash(s: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(buf)]
+    .slice(0, 8)
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/* -------------------------------------------------------------------------- */
+/* POST /api/coupons/verify   — validates one code, never lists any           */
+/* -------------------------------------------------------------------------- */
+const verifyCoupon: Handler = async ({ request, env }) => {
+  assertSameOrigin(request);
+  const ip = clientIp(request);
+  await enforce(env, `coupon:${ip}`, LIMITS.coupon.limit, LIMITS.coupon.window, 'Too many code attempts.');
+
+  const body = await readJson<{ code?: string; subtotal?: number; items?: { id?: string; qty?: number }[] }>(request);
+
+  // Prefer the real bag so the discount is computed against server prices.
+  let subtotal = 0;
+  if (Array.isArray(body.items) && body.items.length) {
+    try {
+      const priced = await priceCart(
+        env,
+        body.items.map(i => ({ id: String(i.id ?? ''), qty: Number(i.qty ?? 0) })),
+        ''
+      );
+      subtotal = priced.subtotal;
+    } catch {
+      return ok({ valid: false, error: 'Something in your bag is sold out. Remove it and try again.' });
+    }
+  } else {
+    subtotal = Number(body.subtotal);
+    if (!Number.isFinite(subtotal) || subtotal < 0) throw badRequest('Send the bag subtotal.');
+  }
+
+  const { coupon, reason } = await resolveCoupon(env, body.code, subtotal);
+  if (!coupon) return ok({ valid: false, error: reason ?? 'That code is not active.' });
+  return ok({ valid: true, code: coupon.code, pct: coupon.pct, discount: coupon.discount });
+};
+
+/* -------------------------------------------------------------------------- */
+/* POST /api/orders  — server-side pricing + unguessable tracking token        */
+/* -------------------------------------------------------------------------- */
+const create: Handler = async ({ request, env }) => {
+  assertSameOrigin(request);
+  const ip = clientIp(request);
+  await enforce(
+    env,
+    `order:${ip}`,
+    LIMITS.createOrder.limit,
+    LIMITS.createOrder.window,
+    'Too many orders from this connection.'
+  );
+
+  const body = await readJson<{
+    items?: { id?: string; qty?: number; note?: string }[];
+    customer?: Record<string, unknown>;
+    coupon?: string;
+    requestId?: string;
+    /** { utmSource, utmMedium, utmCampaign, referrer } from the browser */
+    source?: Record<string, unknown>;
+  }>(request);
+
+  /*
+   * `items` and `customer` are the two fields the rest of this function maps
+   * over, so their shape is checked before the map rather than after it. A bag
+   * of `"classic"` or `{}` used to throw inside `.map` and come back as a 500.
+   */
+  if (!Array.isArray(body.items)) throw badRequest('Send the bag as a list.', { bag: 'Your bag is empty.' });
+  const items = body.items.map(i => {
+    if (!i || typeof i !== 'object') throw badRequest('Bag item missing.', { bag: 'Bag item missing.' });
+    /*
+     * Quantity is passed through as sent, never coerced: `Number("3")` would
+     * turn a string into a valid 3 and let a type the client never meant to
+     * send slip past the integer check downstream. The pricing layer rejects
+     * anything that is not a whole number from 1 to 20.
+     */
+    return { id: String(i.id ?? ''), qty: i.qty as number, note: String(i.note ?? '') };
+  });
+  const cust = body.customer && typeof body.customer === 'object' && !Array.isArray(body.customer) ? body.customer : {};
+
+  const name = String(cust.name ?? '').trim();
+  const phone = normalizePhone(cust.phone);
+  const area = String(cust.area ?? '').trim();
+  const street = String(cust.street ?? '').trim();
+  const landmark = String(cust.landmark ?? '').trim();
+  const county = String(cust.county ?? 'Nairobi').trim() || 'Nairobi';
+
+  const fields: Record<string, string> = {};
+  if (!name) fields['c-name'] = 'Enter your name.';
+  if (!phone) fields['c-phone'] = 'Enter a Kenyan number, like 07XX XXX XXX.';
+  if (!area) fields['c-area'] = 'Choose your area to set the delivery fee.';
+  if (!street) fields['c-street'] = 'Enter your street or building.';
+  if (!landmark) fields['c-landmark'] = 'Add a landmark so the rider can find you.';
+  if (county !== 'Nairobi') fields['c-county'] = 'We deliver across Nairobi only for now.';
+  if (Object.keys(fields).length) throw badRequest('Check the highlighted fields.', fields);
+
+  const priced = await priceCart(env, items, area);
+  if (!priced.area) {
+    throw badRequest('That area changed. Choose again.', { 'c-area': 'That area changed. Choose again.' });
+  }
+
+  const { coupon } = await resolveCoupon(env, body.coupon, priced.subtotal);
+
+  /**
+   * Where the sale came from. Captured client-side on the first page view and
+   * carried through checkout, then bounded here: it is user input, so it is
+   * normalised rather than trusted (see normaliseUtm).
+   */
+  const source = {
+    utmSource: body.source?.utmSource,
+    utmMedium: body.source?.utmMedium,
+    utmCampaign: body.source?.utmCampaign,
+    referrer: body.source?.referrer
+  };
+
+  /* Idempotency: a repeated requestId returns the order already created. */
+  const requestKey = body.requestId ? String(body.requestId).slice(0, 64) : null;
+  if (requestKey) {
+    const existing = await env.DB.prepare(
+      'SELECT id, tracking_token, total, subtotal, discount, fee, status FROM orders WHERE request_key = ?'
+    )
+      .bind(requestKey)
+      .first<{
+        id: string;
+        tracking_token: string;
+        total: number;
+        subtotal: number;
+        discount: number;
+        fee: number;
+        status: number;
+      }>();
+    if (existing) {
+      return ok(
+        {
+          order: {
+            id: existing.id,
+            trackingToken: existing.tracking_token,
+            subtotal: existing.subtotal,
+            discount: existing.discount,
+            fee: existing.fee,
+            total: existing.total,
+            status: existing.status,
+            reused: true
+          }
+        },
+        { cacheSeconds: 0 }
+      );
+    }
+  }
+
+  const created = await createOrder(
+    env,
+    {
+      items,
+      customer: {
+        name,
+        phone: phone as string,
+        county,
+        constituency: String(cust.constituency ?? ''),
+        area,
+        street,
+        landmark,
+        riderNote: String(cust.riderNote ?? cust.rider ?? '')
+      },
+      coupon: body.coupon,
+      source
+    },
+    priced,
+    coupon,
+    ip,
+    requestKey
+  );
+
+  return ok(
+    {
+      order: {
+        id: created.id,
+        trackingToken: created.trackingToken,
+        subtotal: created.subtotal,
+        discount: created.discount,
+        fee: created.fee,
+        total: created.total,
+        status: created.status
+      }
+    },
+    { cacheSeconds: 0 }
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* GET /api/products  — public menu only                                      */
+/* -------------------------------------------------------------------------- */
+const products: Handler = async ({ env }) => {
+  const [list, meats] = await Promise.all([listProducts(env), meatAvailability(env)]);
+  return ok({ products: list.map(p => toPublicProduct(p, meats)), meats }, { cacheSeconds: 30 });
+};
+
+/* -------------------------------------------------------------------------- */
+/* GET /api/areas  — public delivery zones (fees are public by design)        */
+/* -------------------------------------------------------------------------- */
+const areas: Handler = async ({ env }) => {
+  const list = await listAreas(env);
+  return ok({ areas: list.map(a => ({ name: a.name, fee: a.fee, kind: a.kind })) }, { cacheSeconds: 60 });
+};
+
+/* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
+/* POST /api/leads  — "Notify me" phone capture                               */
+/* -------------------------------------------------------------------------- */
+const lead: Handler = async ({ request, env }) => {
+  assertSameOrigin(request);
+  const ip = clientIp(request);
+  await enforce(env, `lead:${ip}`, 10, 3600, 'Too many sign-ups from this connection.');
+  const body = await readLead(request);
+  const phone = normalizePhone(body.phone);
+  if (!phone) throw badRequest('Enter a Kenyan number, like 07XX XXX XXX.', { lead: 'Enter a Kenyan number.' });
+  const meat = String(body.meat ?? '').slice(0, 20);
+  /*
+   * ON CONFLICT so a returning visitor can change which meat they are waiting
+   * for. `changes` is 0 when the row already existed, which is what stops a
+   * repeat submission from inflating the lead count the owner sees.
+   */
+  const written = await env.DB.prepare(
+    `INSERT INTO leads (phone, meat, created_at, source) VALUES (?, ?, ?, 'storefront')
+     ON CONFLICT(phone) DO UPDATE SET meat = excluded.meat`
+  )
+    .bind(phone, meat, Date.now())
+    .run();
+  const isNew = (written.meta?.changes ?? 0) > 0;
+  await audit(env, { type: 'customer', name: 'Customer' }, 'lead.captured', phone.slice(-4), meat, ip);
+
+  /*
+   * The storefront posts this form with JavaScript, but the same form is in the
+   * server-rendered HTML, so it must also work on a plain browser submit. A
+   * 303 to the landing page keeps the visitor where they were instead of
+   * showing them raw JSON, and the page greets them by name.
+   */
+  if (!wantsJson(request)) {
+    const name = encodeURIComponent(String(body.meat ?? '').slice(0, 20));
+    return new Response(null, {
+      status: 303,
+      headers: { location: `/?notified=1${name ? `&meat=${name}` : ''}#meats`, 'cache-control': 'no-store' }
+    });
+  }
+  return ok({ message: 'You’re on the list. We’ll message you at launch.', isNew }, { cacheSeconds: 0 });
+};
+
+/**
+ * The same endpoint serves two callers. The bundle sends JSON; the form in the
+ * server-rendered HTML posts urlencoded fields, which is all a browser needs to
+ * work with JavaScript switched off — a phone number captured is a customer
+ * kept, and this page is where cold traffic lands.
+ */
+async function readLead(request: Request): Promise<{ phone?: string; meat?: string }> {
+  const type = request.headers.get('content-type') ?? '';
+  if (type.includes('application/json')) return readJson<{ phone?: string; meat?: string }>(request);
+  const form = await request.formData().catch(() => null);
+  return { phone: String(form?.get('phone') ?? ''), meat: String(form?.get('meat') ?? '') };
+}
+
+/**
+ * A browser form submit sends a urlencoded body and `Accept: text/html`; a
+ * fetch from the bundle sends JSON. Rendering the response for each caller is
+ * what makes the form degrade gracefully with JavaScript off.
+ */
+function wantsJson(request: Request): boolean {
+  if (/application\/json/i.test(request.headers.get('content-type') ?? '')) return true;
+  return /application\/json/i.test(request.headers.get('accept') ?? '');
+}
+
+/* -------------------------------------------------------------------------- */
+/* POST /api/demo/reset — DEMO_MODE only, 404 in production                   */
+/* -------------------------------------------------------------------------- */
+const demoReset: Handler = async ({ env, request }) => {
+  if (!isDemo(env)) throw notFound();
+  assertSameOrigin(request);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM order_items'),
+    env.DB.prepare('DELETE FROM orders'),
+    env.DB.prepare('DELETE FROM leads'),
+    env.DB.prepare('DELETE FROM audit_log'),
+    env.DB.prepare('DELETE FROM rate_limits'),
+    env.DB.prepare("UPDATE counters SET value = 1043 WHERE name = 'order_seq'"),
+    env.DB.prepare("UPDATE settings SET value = 'standard' WHERE key = 'campaign'"),
+    env.DB.prepare("UPDATE settings SET value = '0' WHERE key = 'offline'"),
+    env.DB.prepare('UPDATE coupons SET uses = 0')
+  ]);
+  return ok({ message: 'Demo data reset. Orders and settings are back to the starting examples.' });
+};
+
+group('/api', [
+  ['GET', '/bootstrap', bootstrap],
+  ['GET', '/products', products],
+  ['GET', '/areas', areas],
+  ['POST', '/coupons/verify', verifyCoupon],
+  ['POST', '/orders', create],
+  ['POST', '/leads', lead],
+  ['POST', '/demo/reset', demoReset]
+]);

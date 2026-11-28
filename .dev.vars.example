@@ -1,0 +1,19 @@
+# Copy to .dev.vars for local `wrangler pages dev` runs. Never commit .dev.vars.
+DEMO_MODE=true
+SESSION_SECRET=local-dev-only-session-secret-change-me
+
+# Hash shapes accepted: "<salt>:<sha256hex>", "sha256:<hex>" or bare "<hex>"
+# OWNER_PIN_HASH=
+# OWNER_PIN=2540          # honoured ONLY while DEMO_MODE=true
+
+# Set this to exercise the real STK push and webhook signature checks locally.
+# PAYSTACK_SECRET_KEY=sk_test_xxxxxxxxxxxxxxxx
+
+# Absolute origin for canonical URLs, Open Graph images, the sitemap and the
+# Google Merchant feed. Leave it out in dev to use the request origin.
+# SITE_URL=https://perfectbite.co.ke
+
+# Optional. When set, saving a product, campaign or approved review pings
+# IndexNow (Bing/Yandex, and shared with other indexes) so new pages and price
+# changes are discovered in minutes instead of waiting for a crawl.
+# INDEXNOW_KEY=

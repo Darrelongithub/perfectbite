@@ -1,0 +1,9 @@
+# Perfect Bite 254 — Cloudflare Pages routing
+#
+# Almost everything is handled by functions/[[path]].ts, which serves real files
+# from the assets binding and returns the SPA shell with a clean 200 for page
+# routes. These rules only cover the legacy hash-era alias.
+#
+# No splat rules: a splat can match its own output and loop.
+
+/kitchen            /staff              301

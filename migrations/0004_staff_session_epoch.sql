@@ -1,0 +1,15 @@
+-- ---------------------------------------------------------------------------
+-- 0004: a session must die when the login it was minted from changes.
+--
+-- Pausing a staff member now ends their live session on the very next request,
+-- which the PIN fingerprint alone could not do: pausing clears `active`, and
+-- resuming sets it back to 1, so the original cookie matched again and the
+-- session quietly came back to life. The same hole appears whenever a change
+-- is later undone.
+--
+-- `session_epoch` is a counter that only ever moves forward. Every change to a
+-- login bumps it, and a session carries the value it was minted at. Pausing,
+-- resuming, revoking, re-PINing or renaming therefore kills every older
+-- session permanently — there is no state to restore that would match again.
+-- ---------------------------------------------------------------------------
+ALTER TABLE staff ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0;

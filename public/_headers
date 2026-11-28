@@ -1,0 +1,37 @@
+# Perfect Bite 254 — Cloudflare Pages headers
+# Immutable caching for hashed bundles, fonts and photos; no caching for HTML
+# and absolutely no caching for the API (orders and PINs live there).
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: geolocation=(), microphone=(), camera=()
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'
+
+# The shell must never be cached, or an owner edit would take hours to appear.
+/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+  Access-Control-Allow-Origin: *
+
+/img/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/api/*
+  Cache-Control: no-store
+  X-Robots-Tag: noindex
+
+/admin*
+  X-Robots-Tag: noindex, nofollow
+
+/staff*
+  X-Robots-Tag: noindex, nofollow

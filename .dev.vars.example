@@ -1,0 +1,10 @@
+# Copy to .dev.vars for local `wrangler pages dev` runs. Never commit .dev.vars.
+DEMO_MODE=true
+SESSION_SECRET=local-dev-only-session-secret-change-me
+
+# Hash shapes accepted: "<salt>:<sha256hex>", "sha256:<hex>" or bare "<hex>"
+# OWNER_PIN_HASH=
+# OWNER_PIN=2540          # honoured ONLY while DEMO_MODE=true
+
+# Set this to exercise the real STK push and webhook signature checks locally.
+# PAYSTACK_SECRET_KEY=sk_test_xxxxxxxxxxxxxxxx

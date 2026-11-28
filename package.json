@@ -1,0 +1,31 @@
+{
+  "name": "perfectbite-254",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Perfect Bite 254 \u2014 production storefront + kitchen/owner operations OS on Cloudflare Pages, Pages Functions and D1.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "dev": "npm run db:local && node tools/build.mjs --watch",
+    "preview": "npm run build && wrangler pages dev dist --port 8788 --ip 0.0.0.0",
+    "db:local": "node tools/db-local.mjs",
+    "db:migrate:remote": "wrangler d1 migrations apply perfectbite --remote",
+    "deploy": "npm run build && wrangler pages deploy",
+    "dev:functions": "wrangler pages dev",
+    "test": "node tools/test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "extract:assets": "node tools/extract-assets.mjs",
+    "test:api": "node --test --test-force-exit tests/api.test.mjs",
+    "test:ui": "node --test --test-force-exit tests/ui-render.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250109.0",
+    "esbuild": "^0.24.2",
+    "linkedom": "^0.18.15",
+    "typescript": "^5.7.3",
+    "wrangler": "^3.99.0"
+  }
+}

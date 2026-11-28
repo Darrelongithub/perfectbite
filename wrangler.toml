@@ -1,0 +1,40 @@
+# Perfect Bite 254 — Cloudflare Pages + Pages Functions + D1
+# Everything here is on Cloudflare's free tier: $0/month, no cold sleep, no card.
+
+name = "perfectbite"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "./dist"
+
+# Pages serves dist/ directly. `auto-trailing-slash` (the Pages default) maps
+# /shop to dist/shop.html and /shop/ to the same file, and deep links such as
+# /track/PB-1042 have no file on disk — functions/[[path]].ts answers those with
+# the shell and a clean 200. No rewrite config is needed anywhere.
+
+# ---------------------------------------------------------------------------
+# D1 (SQLite at the edge). Create once with:
+#   npx wrangler d1 create perfectbite
+# then paste the returned database_id below. The local dev database is created
+# automatically by `npm run db:local` (see tools/db-local.mjs).
+# ---------------------------------------------------------------------------
+[[d1_databases]]
+binding = "DB"
+database_name = "perfectbite"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# ---------------------------------------------------------------------------
+# Public runtime variables. Secrets (OWNER_PIN_HASH, SESSION_SECRET,
+# PAYSTACK_SECRET_KEY) belong in `wrangler pages secret put NAME`, never here.
+#
+# DEMO_MODE = "true"  → pitch preview: demo bar, simulated M-Pesa approve,
+#                       demo PIN hints, reset button, seeded sample orders.
+# DEMO_MODE = "false" → production: no demo chrome anywhere, real Paystack
+#                       M-Pesa STK push and verified webhooks only.
+# ---------------------------------------------------------------------------
+[vars]
+DEMO_MODE = "true"
+SITE_NAME = "Perfect Bite 254"
+
+# Preview deployments inherit the same D1 binding and DEMO_MODE so the client
+# pitch URL and the main URL behave identically.

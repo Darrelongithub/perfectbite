@@ -56,7 +56,7 @@ npm run preview      # build, then serve on http://localhost:8788
 | `/staff` | Kitchen board — PIN `1111` |
 | `/admin` | Owner panel — PIN `2540` (demo mode only) |
 
-`npm test` runs 103 tests against a real server: pricing, security invariants,
+`npm test` runs 108 tests against a real server: pricing, security invariants,
 search rendering, attribution, and a DOM render of every route.
 
 Full deployment, going live with M-Pesa and troubleshooting:
@@ -93,7 +93,7 @@ migrations/0003_*.sql       reviews + orders.utm_* attribution
 migrations/seeds/           demo seed + production seed
 
 public/                     fonts, images, _headers, _redirects, robots.txt
-tests/                      api.test.mjs (54) · seo.test.mjs (30) · ui-render.test.mjs (19)
+tests/                      api.test.mjs (54) · seo.test.mjs (35) · ui-render.test.mjs (19)
 tools/                      build, local db, test runner, asset extraction, pin hash
 docs/reference/             the approved original HTML, archived untouched
 ```
@@ -169,7 +169,7 @@ docs/reference/             the approved original HTML, archived untouched
 
 Working and verified: storefront, checkout, tracker, kitchen board, owner panel,
 Paystack integration, campaigns, demo mode, server-rendered SEO and the traction
-engine, **103 passing tests**, clean deploy on Pages with D1.
+engine, **108 passing tests**, clean deploy on Pages with D1.
 
 Deliberately not built: online card payments, multiple outlets, rider tracking
 on a map, email. Each is a decision, not an omission — see OPERATIONS.md for the

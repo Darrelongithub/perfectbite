@@ -1200,8 +1200,14 @@ const FORM = {
   },
 
   async lead() {
-    const phone = normalisePhone(val('lead'));
-    if (!phone) {
+    /*
+     * The same form is also a plain HTML form (see the server-rendered #meats),
+     * so the no-JS path posts exactly what this path posts: the digits as typed.
+     * The server is the single place that normalises them, and this check uses
+     * the same helper so the two cannot disagree about what a valid number is.
+     */
+    const phone = val('lead').replace(/[\s\-().]/g, '');
+    if (!normalisePhone(phone)) {
       state.errors = { lead: 'Enter a Kenyan number, like 07XX XXX XXX.' };
       render();
       focusFirstError();

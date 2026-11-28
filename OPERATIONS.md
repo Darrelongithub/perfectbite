@@ -359,6 +359,17 @@ npx wrangler pages secret put INDEXNOW_KEY --project-name perfectbite
 # paste any 32+ character random string; the same key is served at /<key>.txt
 ```
 
+### Cooking clips on the homepage
+
+The guide on `/` carries a clip for each of grill, pan-fry and bake. In
+**`/admin → Menu → Cooking videos`** paste an ordinary share link — a TikTok
+video, a YouTube link, an Instagram reel. The homepage turns it into a player
+that loads only when the visitor taps it, so three videos never cost you a slow
+first paint.
+
+A link from anywhere else (a Drive file, a website) still works: it shows as a
+plain "watch the clip" link instead of a frame that would not play.
+
 ### Where orders come from
 
 Every order records the `utm_source` the visitor arrived with — from a link, or
@@ -399,7 +410,7 @@ visitors. Leave the field empty and no third-party script is loaded at all.
 ### Checking it works
 
 ```bash
-npm run test:seo     # 30 checks: rendering, schema, feeds, attribution, reviews
+npm run test:seo     # 35 checks: rendering, schema, feeds, attribution, reviews
 ```
 
 Or by hand, in a private browser window:

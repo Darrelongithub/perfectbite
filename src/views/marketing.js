@@ -14,7 +14,7 @@
 import { BRAND, COMPARISON, DEFAULT_FAQ } from '../seo-copy.js';
 import { state, bag, ksh } from '../store.js';
 import { esc, icon, btn, field, qtyBox, productImage } from '../ui.js';
-import { shareUrl } from '../track-analytics.js';
+import { embedUrl, shareUrl } from '../track-analytics.js';
 
 const FAQ = DEFAULT_FAQ;
 
@@ -82,6 +82,27 @@ const COOKING = [
   ['bake', 'Bake', '18 min at 200°C on a lined tray, turning once halfway.']
 ];
 
+/**
+ * A clip the owner pasted in /admin → Menu. Wrapped in a <details> so three
+ * players do not load on first paint: the step-by-step text is what a visitor
+ * (and a crawler) needs immediately, and the video is one tap away.
+ */
+function cookClip(url, name) {
+  if (!url) return '<span class="muted">Video coming soon</span>';
+  const src = embedUrl(url);
+  if (!src) {
+    return `<a class="link" href="${esc(url)}" target="_blank" rel="noopener">${icon('play')} Watch the ${esc(name.toLowerCase())} clip</a>`;
+  }
+  return `<details class="clip">
+      <summary>${icon('play')} Watch the ${esc(name.toLowerCase())} clip</summary>
+      <div class="clip-frame">
+        <iframe src="${esc(src)}" title="${esc(name)} clip" loading="lazy" allowfullscreen
+          allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+          referrerpolicy="strict-origin-when-cross-origin"></iframe>
+      </div>
+    </details>`;
+}
+
 export function cookingGuide() {
   const videos = state.boot?.settings?.videos ?? {};
   return `<section class="section wrap" id="cooking" aria-labelledby="cooking-h">
@@ -94,11 +115,7 @@ export function cookingGuide() {
     ([key, name, text]) => `<li>
       <h3>${esc(name)}</h3>
       <p>${esc(text)}</p>
-      ${
-        videos[key]
-          ? `<a class="link" href="${esc(videos[key])}" target="_blank" rel="noopener">${icon('play')} Watch the ${esc(name.toLowerCase())} clip</a>`
-          : '<span class="muted">Video coming soon</span>'
-      }
+      ${cookClip(videos[key], name)}
     </li>`
   ).join('')}
   </ol>
@@ -183,6 +200,15 @@ function hero(list, p, headline) {
   </div>
 </section>`;
 }
+
+/**
+ * The message that lands in someone's chat. WhatsApp shows the link preview
+ * first and the sentence second, so the sentence has to carry the offer on its
+ * own: weight, what it is, where, and the reason to act. A niche business
+ * wins referrals through this line, so it is copy, not a URL.
+ */
+const SHARE_PITCH =
+  'Handmade 800g pork sausages, real meat and no filler, delivered across Nairobi the same day. You pay by M-Pesa only once your pack is packed — have a look:';
 
 const BEST_FOR = {
   chilli: 'Weekend choma, and anyone who likes heat',
@@ -276,7 +302,7 @@ ${closingCta()}
 <section class="wrap" aria-labelledby="share-h" style="padding-bottom:var(--space)">
   <h2 id="share-h">Know someone who hosts?</h2>
   <p class="muted">Send them a pack. If they order, we will know it came from you.</p>
-  <p><a class="btn line" target="_blank" rel="noopener" href="${shareUrl('/', state.boot?.marketing?.shareText)}">${icon('wa')} Share on WhatsApp</a></p>
+  <p><a class="btn line" target="_blank" rel="noopener" href="${shareUrl('/', SHARE_PITCH)}">${icon('wa')} Share on WhatsApp</a></p>
 </section>`;
 }
 

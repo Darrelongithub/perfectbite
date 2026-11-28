@@ -216,6 +216,34 @@ describe('server-rendered landing pages', () => {
     }
   });
 
+  test('a flavour carries only the reviews written about that flavour', async () => {
+    /*
+     * The bug this locks: the site-wide average was attached to every Product,
+     * so a Classic pack advertised the cheese reviews. Google treats that as
+     * misleading, and a customer would too.
+     */
+    const { text } = await get('/');
+    const boot = await fetch(`${BASE}/api/bootstrap`).then(r => r.json());
+    const reviews = boot.reviews ?? [];
+    if (!reviews.length) return; /* nothing approved, nothing to attribute */
+
+    const products = jsonLdBlocks(text).filter(b => typesOf([b]).includes('Product'));
+    assert.ok(products.length, 'the homepage needs its Product schema');
+
+    for (const p of products) {
+      const mine = reviews.filter(r => r.productId === p.sku.replace(/^PB254-/, '').toLowerCase());
+      const rating = p.aggregateRating;
+      if (mine.length) {
+        assert.ok(rating, `${p.name} has ${mine.length} review(s) and must show a rating`);
+        assert.equal(rating.reviewCount, mine.length, `${p.name} must count only its own reviews`);
+        const avg = mine.reduce((n, r) => n + r.rating, 0) / mine.length;
+        assert.equal(rating.ratingValue, Math.round(avg * 10) / 10);
+      } else {
+        assert.equal(rating, undefined, `${p.name} has no reviews of its own and must not borrow the shop's`);
+      }
+    }
+  });
+
   test('a product page is server-rendered with its own offer', async () => {
     const { status, text } = await get('/product/cheese');
     assert.equal(status, 200);
@@ -237,6 +265,59 @@ describe('server-rendered landing pages', () => {
 /* -------------------------------------------------------------------------- */
 /* Private routes                                                             */
 /* -------------------------------------------------------------------------- */
+
+describe('the sales page stands up without JavaScript', () => {
+  /*
+   * Cold traffic arrives from a search result or a WhatsApp forward, often on a
+   * cheap phone and a slow connection. Every persuasive section, the waiting
+   * list and the referral link must already be in the HTML the crawler and the
+   * first paint receive — not something the bundle adds afterwards.
+   */
+  test('every section of the sales arc is in the server response', async () => {
+    const { text } = await get('/');
+    for (const id of ['top-hero', 'difference', 'packs', 'cooking', 'meats', 'faq', 'order-cta', 'share-h']) {
+      assert.ok(text.includes(`id="${id}"`), `the server-rendered homepage is missing #${id}`);
+    }
+    assert.match(text, /class="hero hero-top/, 'the hero must use the same class the client renders');
+  });
+
+  test('a no-JS signup is told it worked', async () => {
+    /* A form that appears to do nothing gets submitted again, or abandoned. */
+    const { text } = await get('/?notified=1&meat=Beef');
+    assert.match(text, /notice ok/, 'the confirmation must be server-rendered');
+    assert.match(text, /on the list for Beef/);
+    const clean = await get('/');
+    assert.doesNotMatch(clean.text, /notice ok/, 'a normal visit must not show it');
+  });
+
+  test('the waiting list is a real form that works with JavaScript off', async () => {
+    const { text } = await get('/');
+    assert.match(text, /<form[^>]*data-form="lead"[^>]*method="post"[^>]*action="\/api\/leads"/);
+    assert.match(text, /name="phone"/, 'the form needs a real input name for a native submit');
+    assert.match(text, /name="meat"/);
+
+    /* A native (urlencoded) submit redirects back to the page instead of JSON. */
+    const res = await fetch(`${BASE}/api/leads`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'text/html' },
+      body: 'phone=0733111222&meat=Lamb',
+      redirect: 'manual'
+    });
+    assert.equal(res.status, 303, 'a no-JS form submit must redirect, not dump JSON');
+    assert.ok(res.headers.get('cache-control')?.includes('no-store'), 'a personalised redirect must not be cached');
+    assert.match(res.headers.get('location') ?? '', /\/\?notified=1/);
+  });
+
+  test('the WhatsApp referral link is absolute and carries its attribution', async () => {
+    const { text } = await get('/');
+    const link = tag(text, /href="(https:\/\/wa\.me\/\?text=[^"]+)"/);
+    assert.ok(link, 'the homepage needs its share button');
+    const message = decodeURIComponent(link.replace(/&amp;/g, '&'));
+    /* A relative link in a chat is a dead link, which is the bug this locks. */
+    assert.match(message, /https?:\/\/[^\s]+\/\?utm_source=whatsapp_share/, 'the shared URL must be absolute');
+    assert.match(message, /800g|800 g|800\u00a0g/, 'the message must say what is being sold');
+  });
+});
 
 describe('private routes stay out of the index', () => {
   for (const path of ['/staff', '/admin', '/checkout', '/track', '/track/PB-1042']) {

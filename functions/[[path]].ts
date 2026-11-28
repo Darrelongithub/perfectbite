@@ -162,7 +162,7 @@ export const onRequest: PagesFunction<Env & { ASSETS: Fetcher }> = async (contex
   const productId = url.pathname.match(/^\/product\/([\w-]+)\/?$/)?.[1];
   const rendered = productId
     ? await renderProductPage(productId, env, env.ASSETS, origin)
-    : await renderPublicPage(url.pathname, env, env.ASSETS, origin);
+    : await renderPublicPage(url.pathname, env, env.ASSETS, origin, url.search);
 
   /* An unknown product is a real 404, not a soft 200 that Google will index. */
   if (productId && !rendered) {

@@ -33,6 +33,7 @@ import {
   resolvePublicPage,
   siteUrl,
   staticMeta,
+  type MetaWithLanding,
   type PageMeta,
   type RenderContext
 } from './seo';
@@ -52,9 +53,10 @@ import type { LandingKey } from '../../src/seo-copy.js';
 const MAIN_OPEN = /<main\b[^>]*\bid="main"[^>]*>/i;
 
 /** Replace the shell's `<head>` metadata with this page's, keeping our CSS/JS. */
-interface MetaWithCtx extends PageMeta {
+interface MetaWithCtx extends MetaWithLanding {
   ctx?: RenderContext;
 }
+
 
 function injectHead(shell: string, meta: MetaWithCtx): string {
   const tags = head(meta.ctx as RenderContext, meta);
@@ -106,7 +108,8 @@ export async function renderPublicPage(
   pathname: string,
   env: Env,
   assets: { fetch: (req: Request) => Promise<Response> },
-  base: string
+  base: string,
+  search = ''
 ): Promise<RenderResult | null> {
   const resolved = resolvePublicPage(pathname);
   if (!resolved) return null;
@@ -120,7 +123,7 @@ export async function renderPublicPage(
       areas: ctx.areas.filter(a => a.kind === 'rider').map(a => a.name),
       ratings: ctx.ratings
     }),
-    ...productLd(base, ctx.products, ctx.ratings),
+    ...productLd(base, ctx.products, ctx.reviews),
     faqLd(ctx.faq)
   ];
 
@@ -136,7 +139,7 @@ export async function renderPublicPage(
     meta = staticMeta('/order', base) as MetaWithCtx;
     meta.jsonLd = [
       localBusinessLd(env, base, { whatsapp: ctx.whatsapp, areas: ctx.areas.map(a => a.name) }),
-      ...productLd(base, ctx.products, ctx.ratings)
+      ...productLd(base, ctx.products, ctx.reviews)
     ];
     meta.ctx = ctx;
     body = await renderOrderPage(ctx, meta);
@@ -146,7 +149,13 @@ export async function renderPublicPage(
       ? jsonLd
       : [localBusinessLd(env, base, { whatsapp: ctx.whatsapp }), faqLd(ctx.faq)];
     meta.ctx = ctx;
-    body = resolved.path === '/' ? await renderLanding(ctx, meta) : await renderStaticPage(ctx, meta);
+    if (resolved.path === '/') {
+      /* The no-JS signup comes back to /?notified=1; confirm it in the markup. */
+      meta.query = new URLSearchParams(search);
+      body = await renderLanding(ctx, meta);
+    } else {
+      body = await renderStaticPage(ctx, meta);
+    }
   }
 
   let html = injectHead(shell, meta);
@@ -179,7 +188,7 @@ export async function renderProductPage(
     canonical: `${base}/product/${product.id}`,
     jsonLd: [
       localBusinessLd(env, base, { whatsapp: ctx.whatsapp, ratings: ctx.ratings }),
-      ...productLd(base, [product], ctx.ratings),
+      ...productLd(base, [product], ctx.reviews),
       faqLd(ctx.faq)
     ],
     ctx

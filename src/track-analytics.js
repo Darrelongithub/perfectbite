@@ -239,6 +239,35 @@ export function trackEvent(name, payload = {}) {
 export function shareUrl(path = '/', text = '') {
   const base = location.origin;
   const url = `${base}${path}${path.includes('?') ? '&' : '?'}utm_source=whatsapp_share&utm_medium=referral`;
+  /* Absolute, always: a relative link arrives dead in a WhatsApp chat. */
   const words = text || 'These are the best sausages I have had in Nairobi — 800g packs, made by hand, and you pay by M-Pesa only when your pack is ready.';
   return `https://wa.me/?text=${encodeURIComponent(`${words} ${url}`)}`;
+}
+/**
+ * A pasted clip link becomes an inline player. The owner pastes a normal
+ * TikTok/Instagram/YouTube share link; we recognise the three shapes that can
+ * actually be embedded and otherwise keep it a plain link, so a link we cannot
+ * embed still works instead of rendering a broken frame.
+ */
+export function embedUrl(url) {
+  if (!url) return '';
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./, '');
+    if (host === 'youtu.be' || host.endsWith('youtube.com')) {
+      const id = host === 'youtu.be' ? u.pathname.slice(1) : u.searchParams.get('v') || u.pathname.split('/').filter(Boolean).pop();
+      return /^[\w-]{6,20}$/.test(id ?? '') ? `https://www.youtube-nocookie.com/embed/${id}` : '';
+    }
+    if (host.endsWith('tiktok.com')) {
+      const id = u.pathname.split('/').filter(Boolean).pop();
+      return id && /^\d{8,25}$/.test(id) ? `https://www.tiktok.com/embed/v2/${id}` : '';
+    }
+    if (host.endsWith('instagram.com')) {
+      const bit = u.pathname.split('/').filter(Boolean);
+      if (bit[0] === 'reel' || bit[0] === 'p') return `https://www.instagram.com/${bit[0]}/${bit[1]}/embed/`;
+    }
+  } catch {
+    /* not a URL, so nothing to embed */
+  }
+  return '';
 }

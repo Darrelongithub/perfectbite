@@ -223,25 +223,69 @@ const areas: Handler = async ({ env }) => {
 };
 
 /* -------------------------------------------------------------------------- */
+/* -------------------------------------------------------------------------- */
 /* POST /api/leads  — "Notify me" phone capture                               */
 /* -------------------------------------------------------------------------- */
 const lead: Handler = async ({ request, env }) => {
   assertSameOrigin(request);
   const ip = clientIp(request);
   await enforce(env, `lead:${ip}`, 10, 3600, 'Too many sign-ups from this connection.');
-  const body = await readJson<{ phone?: string; meat?: string }>(request);
+  const body = await readLead(request);
   const phone = normalizePhone(body.phone);
   if (!phone) throw badRequest('Enter a Kenyan number, like 07XX XXX XXX.', { lead: 'Enter a Kenyan number.' });
   const meat = String(body.meat ?? '').slice(0, 20);
-  await env.DB.prepare(
+  /*
+   * ON CONFLICT so a returning visitor can change which meat they are waiting
+   * for. `changes` is 0 when the row already existed, which is what stops a
+   * repeat submission from inflating the lead count the owner sees.
+   */
+  const written = await env.DB.prepare(
     `INSERT INTO leads (phone, meat, created_at, source) VALUES (?, ?, ?, 'storefront')
      ON CONFLICT(phone) DO UPDATE SET meat = excluded.meat`
   )
     .bind(phone, meat, Date.now())
     .run();
+  const isNew = (written.meta?.changes ?? 0) > 0;
   await audit(env, { type: 'customer', name: 'Customer' }, 'lead.captured', phone.slice(-4), meat, ip);
-  return ok({ message: 'You’re on the list. We’ll message you at launch.' }, { cacheSeconds: 0 });
+
+  /*
+   * The storefront posts this form with JavaScript, but the same form is in the
+   * server-rendered HTML, so it must also work on a plain browser submit. A
+   * 303 to the landing page keeps the visitor where they were instead of
+   * showing them raw JSON, and the page greets them by name.
+   */
+  if (!wantsJson(request)) {
+    const name = encodeURIComponent(String(body.meat ?? '').slice(0, 20));
+    return new Response(null, {
+      status: 303,
+      headers: { location: `/?notified=1${name ? `&meat=${name}` : ''}#meats`, 'cache-control': 'no-store' }
+    });
+  }
+  return ok({ message: 'You’re on the list. We’ll message you at launch.', isNew }, { cacheSeconds: 0 });
 };
+
+/**
+ * The same endpoint serves two callers. The bundle sends JSON; the form in the
+ * server-rendered HTML posts urlencoded fields, which is all a browser needs to
+ * work with JavaScript switched off — a phone number captured is a customer
+ * kept, and this page is where cold traffic lands.
+ */
+async function readLead(request: Request): Promise<{ phone?: string; meat?: string }> {
+  const type = request.headers.get('content-type') ?? '';
+  if (type.includes('application/json')) return readJson<{ phone?: string; meat?: string }>(request);
+  const form = await request.formData().catch(() => null);
+  return { phone: String(form?.get('phone') ?? ''), meat: String(form?.get('meat') ?? '') };
+}
+
+/**
+ * A browser form submit sends a urlencoded body and `Accept: text/html`; a
+ * fetch from the bundle sends JSON. Rendering the response for each caller is
+ * what makes the form degrade gracefully with JavaScript off.
+ */
+function wantsJson(request: Request): boolean {
+  if (/application\/json/i.test(request.headers.get('content-type') ?? '')) return true;
+  return /application\/json/i.test(request.headers.get('accept') ?? '');
+}
 
 /* -------------------------------------------------------------------------- */
 /* POST /api/demo/reset — DEMO_MODE only, 404 in production                   */

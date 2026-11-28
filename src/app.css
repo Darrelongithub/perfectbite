@@ -475,6 +475,26 @@ dialog .panel{background:var(--surface)}
 .hero .pager{margin-top:14px}
 /* The hero copy column must not stretch the grid row taller than the wheel. */
 .hero .hero-copy{grid-column:1;min-width:0}
+/*
+ * The server-rendered hero has no plate wheel to sit beside (it would need the
+ * wheel's physics to look right and would jump when the bundle takes over), so
+ * it shows the three packs instead. The bundle replaces it on boot; until then
+ * the page still opens with product photography rather than an empty column.
+ */
+.hero .hero-shelf{grid-column:2;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:center}
+.hero .hero-shelf img{width:100%;height:auto;aspect-ratio:4/3;object-fit:cover;border-radius:16px;display:block;
+  box-shadow:0 14px 34px #0004;transform:rotate(-1.5deg)}
+.hero .hero-shelf img:nth-child(2){transform:rotate(1.5deg) translateY(-8px)}
+@media (max-width:760px){
+  .hero .hero-shelf{grid-column:auto;gap:8px}
+  .hero .hero-shelf img{aspect-ratio:1/1;border-radius:12px}
+}
+
+/* The confirmation a no-JavaScript signup lands on, and any inline notice. */
+.notice{margin:18px 0 0;padding:14px 18px;border-radius:14px;border:1px solid var(--line);
+  background:var(--surface);font:500 15px/1.5 var(--body);color:var(--ink)}
+.notice.ok{border-color:color-mix(in srgb,var(--ok,#1E7A4C) 35%,transparent);
+  background:color-mix(in srgb,var(--ok,#1E7A4C) 8%,var(--surface))}
 
 /* --- campaign ribbon (only when a campaign is active) --- */
 .ribbon.campaign{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;justify-content:center;text-align:center;
@@ -537,6 +557,13 @@ table.compare tr:last-child th,table.compare tr:last-child td{border-bottom:0}
 .cook-steps li{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:18px}
 .cook-steps h3{font-size:19px;margin-bottom:6px}
 .cook-steps p{font:400 15px/1.5 var(--body);color:var(--muted);margin-bottom:10px}
+/* The clip is opt-in: three embedded players would otherwise load on first paint. */
+.clip summary{display:inline-flex;align-items:center;gap:7px;cursor:pointer;font:600 14px/1 var(--body);color:var(--ink);list-style:none;padding:8px 0}
+.clip summary::-webkit-details-marker{display:none}
+.clip summary svg{width:16px;height:16px;flex:none}
+.clip[open] summary{margin-bottom:10px}
+.clip-frame{position:relative;aspect-ratio:9/16;max-width:260px;border-radius:14px;overflow:hidden;background:#000}
+.clip-frame iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 
 /* --- order page (fast repeat-buyer menu) --- */
 .order-grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));margin:24px 0}

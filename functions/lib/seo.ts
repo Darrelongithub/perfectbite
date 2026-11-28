@@ -22,6 +22,7 @@
 import type { Campaign, Env, ProductRow } from './types';
 import { getSettings, listAreas, listProducts, meatAvailability, toPublicProduct } from './catalog';
 import { CAMPAIGNS, isCampaign } from './bootstrap';
+import { embedUrl } from '../../src/track-analytics.js';
 import {
   BRAND,
   COMPARISON,
@@ -100,6 +101,15 @@ export const summarise = (reviews: PublicReview[]): RatingSummary => {
   return { count: reviews.length, average: Math.round(average * 10) / 10 };
 };
 
+/**
+ * A product's own rating. The site-wide summary must never be attached to one
+ * flavour's Product schema: a Classic pack would then advertise the cheese
+ * reviews, which is both misleading and against Google's review guidelines.
+ * A review left without a product id counts towards the shop, not a pack.
+ */
+export const summariseFor = (reviews: PublicReview[], productId: string): RatingSummary =>
+  summarise(reviews.filter(r => r.productId === productId));
+
 /* -------------------------------------------------------------------------- */
 /* JSON-LD                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -158,12 +168,10 @@ export function localBusinessLd(env: Env, base: string, opts: { whatsapp?: strin
   };
 }
 
-export function productLd(
-  base: string,
-  products: ProductRow[],
-  ratings: { count: number; average: number }
-) {
-  return products.map(p => ({
+export function productLd(base: string, products: ProductRow[], reviews: PublicReview[]) {
+  return products.map(p => {
+    const ratings = summariseFor(reviews, p.id);
+    return {
     '@context': 'https://schema.org',
     '@type': 'Product',
     '@id': `${base}/product/${p.id}#product`,
@@ -195,7 +203,8 @@ export function productLd(
           }
         }
       : {})
-  }));
+    };
+  });
 }
 
 export const faqLd = (faq: readonly (readonly [string, string])[]) => ({
@@ -286,6 +295,8 @@ export interface RenderContext {
   campaignRibbon: string;
   reviews: PublicReview[];
   ratings: RatingSummary;
+  /** Which meats are live, so the waiting list matches the menu. */
+  meats: Record<string, boolean>;
   faq: readonly (readonly [string, string])[];
   whatsapp?: string;
   videos: Record<string, string>;
@@ -314,6 +325,7 @@ export async function buildContext(env: Env, base: string, faq = DEFAULT_FAQ): P
     campaignRibbon: settings.campaign_headline ? preset.ribbon : settings.campaign_ribbon || preset.ribbon,
     reviews,
     ratings: summarise(reviews),
+    meats,
     faq,
     whatsapp: settings.whatsapp || undefined,
     videos: {
@@ -365,7 +377,12 @@ const priceLine = (p: { price: number }) =>
 
 function heroSection(ctx: RenderContext, meta: PageMeta) {
   const hero = ctx.publicProducts[0];
-  return `<section class="hero on-dark" id="top-hero">
+  /*
+   * The class list mirrors what the client renders. Serving a different shape
+   * would make the page visibly jump the moment the bundle boots, and the
+   * client's hero is a mobile-first grid keyed off `.hero-top .hero-copy`.
+   */
+  return `<section class="hero hero-top on-dark" id="top-hero">
   <div class="wrap">
     <div class="hero-copy">
       <p class="promise">Order now, we cook it fresh, and you pay by M-Pesa when your pack is ready.</p>
@@ -381,6 +398,9 @@ function heroSection(ctx: RenderContext, meta: PageMeta) {
         <li>Same-day delivery in Nairobi</li>
       </ul>
     </div>
+    <div class="hero-shelf" aria-hidden="true">${ctx.publicProducts
+      .map(p => `<img src="${esc(p.img)}" alt="" width="640" height="480" loading="eager" decoding="async">`)
+      .join('')}</div>
   </div>
 </section>`;
 }
@@ -464,6 +484,26 @@ function reviewsSection(ctx: RenderContext) {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+/**
+ * The same clip block the browser renders. `embedUrl` is shared with the client
+ * so the server and the client cannot disagree about what a pasted link is.
+ */
+function cookClip(url: string | undefined, name: string): string {
+  if (!url) return `<span class="muted">Video coming soon</span>`;
+  const src = embedUrl(url);
+  if (!src) {
+    return `<a class="link" href="${esc(url)}" target="_blank" rel="noopener">Watch the ${esc(name.toLowerCase())} clip</a>`;
+  }
+  return `<details class="clip">
+      <summary>Watch the ${esc(name.toLowerCase())} clip</summary>
+      <div class="clip-frame">
+        <iframe src="${esc(src)}" title="${esc(name)} clip" loading="lazy" allowfullscreen
+          allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+          referrerpolicy="strict-origin-when-cross-origin"></iframe>
+      </div>
+    </details>`;
+}
+
 function cookingSection(ctx: RenderContext) {
   const methods: [keyof RenderContext['videos'], string, string][] = [
     ['grill', 'Grill', '6–8 min over medium coals, turning once. Best for choma.'],
@@ -482,9 +522,7 @@ function cookingSection(ctx: RenderContext) {
       <h3>${esc(name)}</h3>
       <p>${esc(text)}</p>
       ${
-        ctx.videos[key]
-          ? `<a class="link" href="${esc(ctx.videos[key])}" target="_blank" rel="noopener">Watch the ${esc(name.toLowerCase())} clip</a>`
-          : `<span class="muted">Video coming soon</span>`
+        cookClip(ctx.videos[key], name)
       }
     </li>`
       )
@@ -492,6 +530,79 @@ function cookingSection(ctx: RenderContext) {
   </ol>
   <p class="muted">Keep refrigerated and cook within 3 days, or freeze on the day it arrives and cook within 2 months.</p>
 </section>`;
+}
+
+/**
+ * The "more meats" waiting list. It is rendered here — form, labels, options —
+ * because this is the one place a visitor with no JavaScript can still leave a
+ * phone number: the form posts to /api/leads natively, and the bundle upgrades
+ * the submit to an in-page one when it boots.
+ */
+function meatsSection(ctx: RenderContext) {
+  const soon = Object.keys(ctx.meats).filter(m => !ctx.meats[m]);
+  const live = Object.keys(ctx.meats).filter(m => ctx.meats[m]);
+  if (!Object.keys(ctx.meats).length) return '';
+  return `<section class="wrap" id="meats" aria-labelledby="meat-h" style="padding-bottom:var(--space)">
+  <ul class="meat-list">${Object.keys(ctx.meats)
+    .map(
+      m =>
+        `<li class="${ctx.meats[m] ? '' : 'soon'}"><b>${esc(m)}</b><span class="chip ${ctx.meats[m] ? 'ok' : ''}">${
+          ctx.meats[m] ? 'Available now' : 'Coming soon'
+        }</span></li>`
+    )
+    .join('')}</ul>
+  <form class="stack sticky" data-form="lead" method="post" action="/api/leads" novalidate>
+    <h2 id="meat-h">More meats are on the way</h2>
+    <p class="muted">Leave your phone number and we’ll message you when the next meat goes live.</p>
+    <div class="f"><label for="lead">Phone number for launch alerts</label>
+      <input id="lead" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="07XX XXX XXX">
+      <small class="muted">07XX XXX XXX</small>
+    </div>
+    <div class="f"><label for="lead-meat">Which meat?</label>
+      <select id="lead-meat" name="meat">${soon
+        .concat(['Any'])
+        .map(m => `<option value="${esc(m)}">${m === 'Any' ? 'Any of them' : esc(m)}</option>`)
+        .join('')}</select>
+    </div>
+    <button class="btn go">Notify me</button>
+    <p class="muted small">Only used to tell you when a new meat goes live. No spam, no account.</p>
+  </form>
+</section>`;
+}
+
+/**
+ * The no-JS signup lands back on the page with ?notified=1. Confirming it in the
+ * markup is the whole point of the booking-off: a visitor who submits a form
+ * and sees nothing change assumes it failed, and submits again — or leaves.
+ */
+function confirmedSignup(meta: MetaWithLanding): string {
+  const q = meta.query;
+  if (q?.get('notified') !== '1') return '';
+  const meat = String(q.get('meat') ?? '').slice(0, 20);
+  return `<div class="wrap"><p class="notice ok" role="status">
+    You’re on the list${meat ? ` for ${esc(meat)}` : ''}. We’ll message you the moment it goes live.
+  </p></div>`;
+}
+
+/** The referral block, with the same pitch the client sends. */
+function shareSection(base: string): string {
+  return `<section class="wrap" aria-labelledby="share-h" style="padding-bottom:var(--space)">
+  <h2 id="share-h">Know someone who hosts?</h2>
+  <p class="muted">Send them a pack. If they order, we will know it came from you.</p>
+  <p><a class="btn line" target="_blank" rel="noopener" href="${esc(whatsappShare(base))}">Share on WhatsApp</a></p>
+</section>`;
+}
+
+/**
+ * wa.me link with the attribution tag built in, built on the server so it works
+ * before the bundle loads. The URL must be absolute: `/?utm_source=…` means
+ * nothing to a recipient in a chat, so the shared link would arrive dead.
+ * Mirrors `shareUrl` in track-analytics.js.
+ */
+function whatsappShare(base: string): string {
+  const text =
+    'Handmade 800g pork sausages, real meat and no filler, delivered across Nairobi the same day. You pay by M-Pesa only once your pack is packed — have a look:';
+  return `https://wa.me/?text=${encodeURIComponent(`${text} ${base}/?utm_source=whatsapp_share&utm_medium=referral`)}`;
 }
 
 function faqSection(ctx: RenderContext) {
@@ -526,6 +637,7 @@ export async function renderLanding(ctx: RenderContext, meta: MetaWithLanding): 
   const landing = meta.landing;
   return [
     heroSection(ctx, meta),
+    confirmedSignup(meta),
     campaignRibbon(ctx),
     comparisonSection(),
     flavourSection(ctx),
@@ -544,8 +656,10 @@ export async function renderLanding(ctx: RenderContext, meta: MetaWithLanding): 
       : '',
     reviewsSection(ctx),
     cookingSection(ctx),
+    meatsSection(ctx),
     faqSection(ctx),
-    closingSection(ctx)
+    closingSection(ctx),
+    shareSection(ctx.base)
   ]
     .filter(Boolean)
     .join('\n');
@@ -662,6 +776,8 @@ export async function renderStaticPage(ctx: RenderContext, meta: PageMeta): Prom
 /** A PageMeta that also carries the landing copy (intro + deep sections). */
 export interface MetaWithLanding extends PageMeta {
   landing?: LandingPage;
+  /** The request's query string, when the caller has one (for ?notified=1). */
+  query?: URLSearchParams;
 }
 
 export function landingMeta(key: LandingKey, base: string): MetaWithLanding {

@@ -1,37 +1,32 @@
-# Perfect Bite 254 — Cloudflare Pages headers
-# Immutable caching for hashed bundles, fonts and photos; no caching for HTML
-# and absolutely no caching for the API (orders and PINs live there).
-
 /*
+  X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
-  X-Frame-Options: DENY
-  Permissions-Policy: geolocation=(), microphone=(), camera=()
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'
-
-# The shell must never be cached, or an owner edit would take hours to appear.
-/
-  Cache-Control: public, max-age=0, must-revalidate
-
-/index.html
-  Cache-Control: public, max-age=0, must-revalidate
-
-/fonts/*
-  Cache-Control: public, max-age=31536000, immutable
-  Access-Control-Allow-Origin: *
-
-/img/*
-  Cache-Control: public, max-age=31536000, immutable
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
+  Content-Security-Policy: default-src 'self'; object-src 'none'; script-src 'self' https://www.googletagmanager.com https://connect.facebook.net https://analytics.tiktok.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://www.google-analytics.com https://www.facebook.com https://analytics.tiktok.com; font-src 'self'; connect-src 'self' https://www.google-analytics.com https://region1.google-analytics.com https://analytics.google.com https://www.facebook.com https://analytics.tiktok.com; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com https://www.tiktok.com https://www.instagram.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
-/api/*
-  Cache-Control: no-store
-  X-Robots-Tag: noindex
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
 
-/admin*
-  X-Robots-Tag: noindex, nofollow
+/img/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
 
 /staff*
   X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-store
+
+/admin*
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-store
+
+/track*
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-store
+
+/checkout*
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-store

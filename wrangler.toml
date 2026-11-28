@@ -1,45 +1,78 @@
 # Perfect Bite 254 — Cloudflare Pages + Pages Functions + D1
-# Everything here is on Cloudflare's free tier: $0/month, no cold sleep, no card.
+# Requires Node.js >= 22.12.0 (set NODE_VERSION=22 in Cloudflare Pages build settings).
+#
+# Local development (clean production-like DB, DEMO_MODE=false):
+#   npm run db:local
+#   npm run preview
+#
+# Local pitch / demo preview (loads sample orders + demo PINs, DEMO_MODE=true):
+#   npm run db:demo
+#   npm run preview:demo
+#
+# Production setup (dedicated D1 database + encrypted secrets, DEMO_MODE=false):
+#   1. npx wrangler d1 create perfectbite-prod
+#      Paste the returned UUID into [env.production.d1_databases] below.
+#   2. npm run db:migrate:remote
+#   3. npx wrangler d1 execute perfectbite-prod --env production --remote --file=migrations/seeds/0002_prod_seed.sql
+#   4. npx wrangler pages secret put SESSION_SECRET --project-name perfectbite
+#      npx wrangler pages secret put OWNER_PIN_HASH --project-name perfectbite
+#      npx wrangler pages secret put PAYSTACK_SECRET_KEY --project-name perfectbite
+#   5. npm run deploy:prod
 
 name = "perfectbite"
-compatibility_date = "2025-01-01"
-compatibility_flags = ["nodejs_compat"]
-pages_build_output_dir = "./dist"
+compatibility_date = "2024-11-01"
+pages_build_output_dir = "dist"
 
-# Pages serves dist/ directly. `auto-trailing-slash` (the Pages default) maps
-# /shop to dist/shop.html and /shop/ to the same file, and deep links such as
-# /track/PB-1042 have no file on disk — functions/[[path]].ts answers those with
-# the shell and a clean 200. No rewrite config is needed anywhere.
-
-# ---------------------------------------------------------------------------
-# D1 (SQLite at the edge). Create once with:
-#   npx wrangler d1 create perfectbite
-# then paste the returned database_id below. The local dev database is created
-# automatically by `npm run db:local` (see tools/db-local.mjs).
-# ---------------------------------------------------------------------------
+# Default / local `wrangler pages dev` binding (.wrangler/state/v3/d1)
 [[d1_databases]]
 binding = "DB"
 database_name = "perfectbite"
 database_id = "00000000-0000-0000-0000-000000000000"
-migrations_dir = "migrations"
 
-# ---------------------------------------------------------------------------
-# Public runtime variables. Secrets (OWNER_PIN_HASH, SESSION_SECRET,
-# PAYSTACK_SECRET_KEY) belong in `wrangler pages secret put NAME`, never here.
-#
-# DEMO_MODE = "true"  → pitch preview: demo bar, simulated M-Pesa approve,
-#                       demo PIN hints, reset button, seeded sample orders.
-# DEMO_MODE = "false" → production: no demo chrome anywhere, real Paystack
-#                       M-Pesa STK push and verified webhooks only.
-# ---------------------------------------------------------------------------
 [vars]
+ENVIRONMENT = "development"
+DEMO_MODE = "false"
+SITE_URL = ""
+PAYSTACK_PUBLIC_KEY = ""
+
+# Pitch / demo environment — isolated project & D1 database so demo controls/seeds
+# NEVER touch preview or production.
+[env.demo]
+[[env.demo.d1_databases]]
+binding = "DB"
+database_name = "perfectbite-demo"
+database_id = "REPLACE_WITH_DEMO_D1_UUID"
+
+[env.demo.vars]
+ENVIRONMENT = "demo"
 DEMO_MODE = "true"
-SITE_NAME = "Perfect Bite 254"
+SITE_URL = "https://demo.perfectbite.co.ke"
+PAYSTACK_PUBLIC_KEY = ""
 
-# The canonical origin used in <link rel="canonical">, og:image, the sitemap and
-# the Merchant feed. It falls back to the request origin, which is right in dev
-# and wrong on *.pages.dev — so set the real domain before launch.
+# Preview / staging branch deployments
+[env.preview]
+[[env.preview.d1_databases]]
+binding = "DB"
+database_name = "perfectbite-preview"
+database_id = "REPLACE_WITH_PREVIEW_D1_UUID"
+
+[env.preview.vars]
+ENVIRONMENT = "preview"
+DEMO_MODE = "false"
+SITE_URL = "https://preview.perfectbite.co.ke"
+PAYSTACK_PUBLIC_KEY = ""
+
+# Production deployment (`main` branch) — strict exact-origin checks, dedicated D1,
+# DEMO_MODE hard-disabled.
+[env.production]
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "perfectbite-prod"
+# Replace with the real UUID from `npx wrangler d1 create perfectbite-prod` before running `npm run deploy:prod`.
+database_id = "REPLACE_WITH_PRODUCTION_D1_UUID"
+
+[env.production.vars]
+ENVIRONMENT = "production"
+DEMO_MODE = "false"
 SITE_URL = "https://perfectbite.co.ke"
-
-# Preview deployments inherit the same D1 binding and DEMO_MODE so the client
-# pitch URL and the main URL behave identically.
+PAYSTACK_PUBLIC_KEY = ""

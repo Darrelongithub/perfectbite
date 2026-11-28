@@ -145,20 +145,39 @@ export function installLinkHandler(onNavigate, closeOverlays) {
     if (href.startsWith('#')) {
       event.preventDefault();
       closeOverlays?.();
+      const rawId = href.slice(1);
+      const localEl = rawId ? document.getElementById(rawId) : null;
+      if (localEl) {
+        localEl.scrollIntoView({ behavior: 'smooth' });
+        return;
+      }
       const path = hashToPath(href);
       if (!path) return;
       if (path.startsWith('/#')) {
-        // in-page section on the home page
-        if (location.pathname !== '/' && location.pathname !== '/shop') {
+        const secId = path.slice(2);
+        if (location.pathname !== '/') {
           go('/');
-          setTimeout(() => document.getElementById(path.slice(2))?.scrollIntoView(), 60);
+          setTimeout(() => document.getElementById(secId)?.scrollIntoView({ behavior: 'smooth' }), 60);
         } else {
-          document.getElementById(path.slice(2))?.scrollIntoView({ behavior: 'smooth' });
-          if (location.hash) history.replaceState({}, '', '/');
+          document.getElementById(secId)?.scrollIntoView({ behavior: 'smooth' });
         }
         return;
       }
       go(path);
+      return;
+    }
+
+    if (href.startsWith('/#')) {
+      event.preventDefault();
+      closeOverlays?.();
+      const secId = href.slice(2);
+      if (location.pathname === '/' || document.getElementById(secId)) {
+        document.getElementById(secId)?.scrollIntoView({ behavior: 'smooth' });
+      } else {
+        go('/');
+        setTimeout(() => document.getElementById(secId)?.scrollIntoView({ behavior: 'smooth' }), 60);
+      }
+      onNavigate?.();
       return;
     }
 

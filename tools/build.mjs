@@ -128,7 +128,7 @@ async function emit(result) {
   // `/route` and `/route/`. Deep links (/product/:id, /track/:id, /admin/:tab)
   // fall through to the SPA rule in public/_redirects, which is why NO real
   // single-segment directory exists for product, track or admin.
-  for (const route of ['shop', 'checkout', 'staff', 'admin', 'about', 'faq', 'contact']) {
+  for (const route of ['order', 'shop', 'checkout', 'staff', 'admin', 'about', 'faq', 'contact']) {
     writeFileSync(join(dist, `${route}.html`), html);
   }
 

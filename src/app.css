@@ -614,3 +614,11 @@ table.compare tr:last-child th,table.compare tr:last-child td{border-bottom:0}
 .how-list{display:grid;gap:12px;padding-left:22px;max-width:70ch}
 .how-list li{font:400 16px/1.6 var(--body);color:var(--muted)}
 .how-list b{color:var(--ink)}
+
+/* --- production payment, cancellation & admin polish --- */
+.form-inline{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.form-inline .f{flex:1;min-width:190px;margin:0}
+.badge.bad,.chip.bad{background:rgba(198,40,40,.14);color:#c62828;border-color:rgba(198,40,40,.28)}
+[data-theme=dark] .badge.bad,[data-theme=dark] .chip.bad{background:rgba(239,83,80,.18);color:#ff8a80;border-color:rgba(239,83,80,.34)}
+.form-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+

@@ -1,16 +1,6 @@
 /**
- * Paystack Kenya M-Pesa STK push + webhook verification.
- *
- * Charge:  POST https://api.paystack.co/charge
- *          { email, amount: total*100, currency: "KES",
- *            mobile_money: { phone: "+2547…", provider: "mpesa" },
- *            metadata: { order_id } }
- *
- * Webhook: POST /api/webhooks/paystack, header x-paystack-signature =
- *          HMAC-SHA512(raw body, PAYSTACK_SECRET_KEY)
- *
- * Both the webhook and the verify path pass through markPaid(), so a forged or
- * replayed event cannot skip the receipt-uniqueness guard.
+ * Paystack Kenya M-Pesa STK push, OTP submission, transaction verify,
+ * signed webhook verification, and refund initiation.
  */
 import type { Env, OrderRow } from './types';
 import { hmacHex, safeEqual } from './crypto';
@@ -25,7 +15,15 @@ export interface ChargeResult {
   state: 'pending' | 'send_otp' | 'success' | 'failed';
 }
 
-export const stkLive = (env: Env): boolean => Boolean(env.PAYSTACK_SECRET_KEY && env.PAYSTACK_SECRET_KEY.trim());
+export const stkLive = (env: Env): boolean =>
+  Boolean(env.PAYSTACK_SECRET_KEY && env.PAYSTACK_SECRET_KEY.trim().length > 10);
+
+export function paystackMode(env: Env): 'live' | 'test' | 'unconfigured' {
+  const key = (env.PAYSTACK_SECRET_KEY ?? '').trim();
+  if (key.length <= 10) return 'unconfigured';
+  if (key.startsWith('sk_live_')) return 'live';
+  return 'test';
+}
 
 /** E.164 for Paystack: 0712… → +254712… */
 export function toE164(kePhone: string): string {
@@ -37,21 +35,29 @@ export const chargeEmail = (orderId: string): string =>
   `${orderId.toLowerCase()}@orders.perfectbite.co.ke`;
 
 export async function triggerCharge(env: Env, order: OrderRow): Promise<ChargeResult> {
-  const secret = env.PAYSTACK_SECRET_KEY;
-  if (!secret) return { ok: false, message: 'Card and M-Pesa payments are not switched on yet.', state: 'failed' };
+  const secret = env.PAYSTACK_SECRET_KEY?.trim();
+  if (!secret) {
+    return {
+      ok: false,
+      message: 'Automated M-Pesa prompts are not configured yet.',
+      state: 'failed',
+    };
+  }
 
+  const reference = `${order.id}-${Date.now().toString(36).toUpperCase()}`;
   const payload = {
     email: chargeEmail(order.id),
-    amount: order.total * 100, // Paystack works in the currency's smallest unit
+    amount: order.total * 100, // KES cents
     currency: 'KES',
+    reference,
     mobile_money: { phone: toE164(order.customer_phone), provider: 'mpesa' },
     metadata: {
       order_id: order.id,
       custom_fields: [
         { display_name: 'Order', variable_name: 'order_id', value: order.id },
-        { display_name: 'Customer', variable_name: 'customer', value: order.customer_name }
-      ]
-    }
+        { display_name: 'Customer', variable_name: 'customer', value: order.customer_name },
+      ],
+    },
   };
 
   let res: Response;
@@ -60,18 +66,22 @@ export async function triggerCharge(env: Env, order: OrderRow): Promise<ChargeRe
       method: 'POST',
       headers: {
         authorization: `Bearer ${secret}`,
-        'content-type': 'application/json'
+        'content-type': 'application/json',
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
     });
   } catch {
-    return { ok: false, message: 'We could not reach M-Pesa. Try again, or resend the prompt.', state: 'failed' };
+    return {
+      ok: false,
+      message: 'We could not reach M-Pesa. Try again, or resend the prompt.',
+      state: 'failed',
+    };
   }
 
   const body = (await res.json().catch(() => ({}))) as {
     status?: boolean;
     message?: string;
-    data?: { reference?: string; status?: string };
+    data?: { reference?: string; status?: string; display_text?: string };
   };
 
   if (!res.ok || body.status === false) {
@@ -79,25 +89,97 @@ export async function triggerCharge(env: Env, order: OrderRow): Promise<ChargeRe
       ok: false,
       message: body.message ?? 'M-Pesa did not accept the prompt. Try again in a moment.',
       state: 'failed',
-      reference: body.data?.reference
+      reference: body.data?.reference,
     };
   }
 
   const status = (body.data?.status ?? '').toLowerCase();
   const state: ChargeResult['state'] =
-    status === 'success' ? 'success' : status === 'send_otp' || status === 'send_birthday' ? 'send_otp' : 'pending';
+    status === 'success'
+      ? 'success'
+      : status === 'send_otp' || status === 'send_birthday'
+        ? 'send_otp'
+        : 'pending';
 
   return {
     ok: true,
-    reference: body.data?.reference,
-    message: state === 'send_otp' ? 'Enter the OTP M-Pesa sent you.' : 'Check your phone for the M-Pesa prompt.',
-    state
+    reference: body.data?.reference || reference,
+    message:
+      body.data?.display_text ||
+      (state === 'send_otp'
+        ? 'Enter the OTP M-Pesa sent you.'
+        : 'Check your phone for the M-Pesa prompt.'),
+    state,
+  };
+}
+
+/** Submit OTP when Paystack Charge returns `send_otp`. */
+export async function submitChargeOtp(
+  env: Env,
+  reference: string,
+  otp: string,
+): Promise<ChargeResult> {
+  const secret = env.PAYSTACK_SECRET_KEY?.trim();
+  if (!secret) {
+    return {
+      ok: false,
+      message: 'Automated M-Pesa prompts are not configured yet.',
+      state: 'failed',
+    };
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${PAYSTACK_BASE}/charge/submit_otp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${secret}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ otp: otp.trim(), reference }),
+    });
+  } catch {
+    return {
+      ok: false,
+      message: 'Could not reach Paystack to verify OTP. Try again.',
+      state: 'failed',
+    };
+  }
+
+  const body = (await res.json().catch(() => ({}))) as {
+    status?: boolean;
+    message?: string;
+    data?: { reference?: string; status?: string; display_text?: string };
+  };
+  if (!res.ok || body.status === false) {
+    return {
+      ok: false,
+      message: body.message ?? 'OTP verification failed. Check the code and try again.',
+      state: 'failed',
+      reference,
+    };
+  }
+  const status = (body.data?.status ?? '').toLowerCase();
+  const state: ChargeResult['state'] =
+    status === 'success' ? 'success' : status === 'send_otp' ? 'send_otp' : 'pending';
+  return {
+    ok: true,
+    reference: body.data?.reference || reference,
+    message:
+      body.data?.display_text ||
+      (state === 'success'
+        ? 'Payment confirmed.'
+        : 'Check your phone to complete M-Pesa confirmation.'),
+    state,
   };
 }
 
 /** True when the signature header matches HMAC-SHA512 of the raw body. */
-export async function verifyWebhookSignature(env: Env, rawBody: string, header: string | null): Promise<boolean> {
-  const secret = env.PAYSTACK_SECRET_KEY;
+export async function verifyWebhookSignature(
+  env: Env,
+  rawBody: string,
+  header: string | null,
+): Promise<boolean> {
+  const secret = env.PAYSTACK_SECRET_KEY?.trim();
   if (!secret || !header) return false;
   const expected = await hmacHex(secret, rawBody, 'SHA-512');
   return safeEqual(expected, header.trim().toLowerCase());
@@ -134,22 +216,34 @@ function safeJson(s: string): { order_id?: string } | null {
   }
 }
 
-/**
- * Ask Paystack for the authoritative state of a transaction, so a customer's
- * browser can confirm its own payment without waiting for the webhook.
- */
 export async function verifyTransaction(
   env: Env,
-  reference: string
-): Promise<{ ok: boolean; status: string; amountMinor: number; currency: string; orderId: string | null }> {
-  const secret = env.PAYSTACK_SECRET_KEY;
-  if (!secret) return { ok: false, status: 'disabled', amountMinor: 0, currency: '', orderId: null };
-  const res = await fetch(`${PAYSTACK_BASE}/transaction/verify/${encodeURIComponent(reference)}`, {
-    headers: { authorization: `Bearer ${secret}` }
-  });
+  reference: string,
+): Promise<{
+  ok: boolean;
+  status: string;
+  amountMinor: number;
+  currency: string;
+  orderId: string | null;
+}> {
+  const secret = env.PAYSTACK_SECRET_KEY?.trim();
+  if (!secret) {
+    return { ok: false, status: 'disabled', amountMinor: 0, currency: '', orderId: null };
+  }
+  const res = await fetch(
+    `${PAYSTACK_BASE}/transaction/verify/${encodeURIComponent(reference)}`,
+    {
+      headers: { authorization: `Bearer ${secret}` },
+    },
+  );
   const body = (await res.json().catch(() => ({}))) as {
     status?: boolean;
-    data?: { status?: string; amount?: number; currency?: string; metadata?: { order_id?: string } | string };
+    data?: {
+      status?: string;
+      amount?: number;
+      currency?: string;
+      metadata?: { order_id?: string } | string;
+    };
   };
   const status = (body.data?.status ?? '').toLowerCase();
   const meta = body.data?.metadata;
@@ -160,6 +254,50 @@ export async function verifyTransaction(
     status,
     amountMinor: Number(body.data?.amount ?? 0),
     currency: String(body.data?.currency ?? '').toUpperCase(),
-    orderId: orderId ? String(orderId).toUpperCase() : null
+    orderId: orderId ? String(orderId).toUpperCase() : null,
+  };
+}
+
+/** Optional server-to-server Paystack refund initiation for Paystack-settled orders. */
+export async function initiatePaystackRefund(
+  env: Env,
+  transactionRef: string,
+  amountKsh: number,
+  note: string,
+): Promise<{ ok: boolean; refundRef?: string; message: string }> {
+  const secret = env.PAYSTACK_SECRET_KEY?.trim();
+  if (!secret) {
+    return { ok: false, message: 'PAYSTACK_SECRET_KEY is not configured.' };
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${PAYSTACK_BASE}/refund`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${secret}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        transaction: transactionRef,
+        amount: amountKsh * 100,
+        currency: 'KES',
+        merchant_note: note.slice(0, 200),
+      }),
+    });
+  } catch {
+    return { ok: false, message: 'Could not reach Paystack refund API.' };
+  }
+  const body = (await res.json().catch(() => ({}))) as {
+    status?: boolean;
+    message?: string;
+    data?: { id?: number | string; transaction?: { reference?: string } };
+  };
+  if (!res.ok || !body.status) {
+    return { ok: false, message: body.message || 'Paystack declined the refund request.' };
+  }
+  return {
+    ok: true,
+    refundRef: body.data?.id ? `PS-RF-${body.data.id}` : transactionRef,
+    message: body.message || 'Paystack refund initiated.',
   };
 }

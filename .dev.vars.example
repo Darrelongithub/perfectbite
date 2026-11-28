@@ -1,19 +1,25 @@
-# Copy to .dev.vars for local `wrangler pages dev` runs. Never commit .dev.vars.
-DEMO_MODE=true
-SESSION_SECRET=local-dev-only-session-secret-change-me
+# Copy to .dev.vars (gitignored) for local `wrangler pages dev`, or let
+# `npm run db:local` generate a random SESSION_SECRET automatically.
+# In Cloudflare Pages production, set each secret via:
+#   npx wrangler pages secret put SESSION_SECRET --project-name perfectbite
 
-# Hash shapes accepted: "<salt>:<sha256hex>", "sha256:<hex>" or bare "<hex>"
-# OWNER_PIN_HASH=
-# OWNER_PIN=2540          # honoured ONLY while DEMO_MODE=true
+# HMAC key that signs staff + owner session cookies (32+ random hex/base64 chars).
+# Required in all environments — there is no fallback default secret.
+SESSION_SECRET=
 
-# Set this to exercise the real STK push and webhook signature checks locally.
-# PAYSTACK_SECRET_KEY=sk_test_xxxxxxxxxxxxxxxx
+# Optional salted SHA-256 hash of the owner PIN (`<saltHex>:<hashHex>`).
+# Generate with:  npm run pin:hash -- <your-pin>
+# If left empty on a fresh database, visit /admin to create your owner PIN
+# through the one-time setup flow (stored salted + hashed in D1).
+OWNER_PIN_HASH=
 
-# Absolute origin for canonical URLs, Open Graph images, the sitemap and the
-# Google Merchant feed. Leave it out in dev to use the request origin.
-# SITE_URL=https://perfectbite.co.ke
+# Paystack secret key (sk_test_... or sk_live_...).
+# Enables automated M-Pesa STK push and signed webhook confirmation at
+# POST /api/webhooks/paystack. When empty, /admin/settings displays setup
+# instructions and allows optional manual M-Pesa Till/Paybill verification.
+PAYSTACK_SECRET_KEY=
 
-# Optional. When set, saving a product, campaign or approved review pings
-# IndexNow (Bing/Yandex, and shared with other indexes) so new pages and price
-# changes are discovered in minutes instead of waiting for a crawl.
-# INDEXNOW_KEY=
+# Optional IndexNow key (32 hex chars: `openssl rand -hex 16`).
+# Serves /<INDEXNOW_KEY>.txt and pings Bing/Yandex when menu, campaign,
+# or customer reviews change.
+INDEXNOW_KEY=

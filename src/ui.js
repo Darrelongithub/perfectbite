@@ -29,6 +29,8 @@ export const ICON = {
   check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
   chevron: '<path d="M6 9.5l6 6 6-6"/>',
   whatsapp: '<path d="M4 20l1.2-4A8 8 0 1 1 9 19.2L4 20z"/>',
+  wa: '<path d="M4 20l1.2-4A8 8 0 1 1 9 19.2L4 20z"/>',
+  download: '<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14"/>',
   refresh: '<path d="M4 10a8 8 0 0 1 13.6-4.6L20 8"/><path d="M20 4v4h-4"/><path d="M20 14a8 8 0 0 1-13.6 4.6L4 16"/><path d="M4 20v-4h4"/>'
 };
 
@@ -43,7 +45,7 @@ export const link = (href, label, cls = 'go', extra = '') =>
 export const qtyBox = (act, arg, n, small = false) =>
   `<div class="qty ${small ? 'sm' : ''}" role="group" aria-label="Quantity">
      <button type="button" data-act="${act}" data-arg="${esc(arg)}|-1" aria-label="One fewer">−</button>
-     <output aria-live="polite">${n}</output>
+     <output data-qty-for="${esc(arg)}" aria-live="polite">${n}</output>
      <button type="button" data-act="${act}" data-arg="${esc(arg)}|1" aria-label="One more">+</button>
    </div>`;
 
@@ -138,7 +140,7 @@ export function beep() {
 /* Small shared blocks                                                        */
 /* -------------------------------------------------------------------------- */
 export const emptyBag = () =>
-  `<div class="stack" style="margin-top:20px"><p>Your bag is empty.</p>${link('/shop', 'Pick a pack')}</div>`;
+  `<div class="stack" style="margin-top:20px"><p>Your bag is empty.</p>${link('/order', 'Pick a pack')}</div>`;
 
 export const chip = (text, ok = false) => `<span class="chip ${ok ? 'ok' : ''}">${esc(text)}</span>`;
 

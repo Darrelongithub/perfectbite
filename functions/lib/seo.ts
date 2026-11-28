@@ -39,9 +39,20 @@ import {
 
 /** Set SITE_URL in production (`wrangler pages secret`/vars) for absolute URLs. */
 export function siteUrl(env: Env, request?: Request): string {
-  const configured = String(env.SITE_URL ?? '').trim().replace(/\/+$/, '');
+  const configured = String(env.SITE_URL ?? env.SITE_ORIGIN ?? '').trim().replace(/\/+$/, '');
   if (configured) return configured;
-  if (request) return new URL(request.url).origin;
+  if (request) {
+    const u = new URL(request.url);
+    const host = u.hostname.toLowerCase();
+    const internal =
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.e2b.app');
+    if (!internal) return u.origin;
+  }
   return 'https://perfectbite.co.ke';
 }
 
@@ -322,7 +333,7 @@ export async function buildContext(env: Env, base: string, faq = DEFAULT_FAQ): P
     areas: areaRows.map(a => ({ name: a.name, fee: a.fee, kind: a.kind })),
     campaign,
     campaignHeadline: settings.campaign_headline || preset.headline,
-    campaignRibbon: settings.campaign_headline ? preset.ribbon : settings.campaign_ribbon || preset.ribbon,
+    campaignRibbon: settings.campaign_ribbon?.trim() || preset.ribbon,
     reviews,
     ratings: summarise(reviews),
     meats,
@@ -458,6 +469,67 @@ function bestFor(id: string): string {
   if (id === 'chilli') return 'Weekend choma, and anyone who likes heat';
   if (id === 'cheese') return 'Hosting, and getting children to eat well';
   return 'Breakfast fry-up, and the family staple';
+}
+
+function chooseSection(ctx: RenderContext) {
+  const p = ctx.publicProducts.find(x => x.id === 'classic') ?? ctx.publicProducts[0];
+  const whoOpts: [string, number][] = [
+    ['Just me, or two of us', 1],
+    ['A family of four', 2],
+    ['A crowd of six or more', 3]
+  ];
+  const heatOpts = ctx.publicProducts.map(x => [
+    x.id === 'chilli' ? 'Bring the chilli' : x.id === 'cheese' ? 'Make it cheesy' : 'Keep it classic',
+    x.id
+  ] as [string, string]);
+  return `<section class="section wrap" id="choose" aria-labelledby="choose-h">
+  <div class="chooser">
+    <div>
+      <h2 id="choose-h">Not sure what to get?</h2>
+      <p class="muted" style="margin-top:14px">Two taps and we’ll suggest your pack.</p>
+      <fieldset class="choices"><legend>Who are you feeding?</legend><div class="seg">${whoOpts
+        .map(
+          ([text, val]) =>
+            `<button type="button" data-act="who" data-arg="${val}" aria-pressed="${val === 2}">${esc(text)}</button>`
+        )
+        .join('')}</div></fieldset>
+      <fieldset class="choices"><legend>What flavour mood?</legend><div class="seg">${heatOpts
+        .map(
+          ([text, val]) =>
+            `<button type="button" data-act="heat" data-arg="${esc(val)}" aria-pressed="${val === p?.id}">${esc(text)}</button>`
+        )
+        .join('')}</div></fieldset>
+    </div>
+    <div class="verdict waves" aria-live="polite">
+      ${
+        p
+          ? `<img src="${esc(p.img)}" alt=""><h3>2 × ${esc(p.short)}</h3>
+             <p>2 packs of 800 g</p>
+             <p class="price">${ksh(p.price * 2)}</p>
+             ${p.available ? `<button type="button" class="btn go" data-act="pick" data-arg="${esc(p.id)}">Add to bag</button>` : '<p>Sold out today. Try another flavour.</p>'}`
+          : ''
+      }
+    </div>
+  </div>
+</section>`;
+}
+
+function howSection() {
+  return `<section class="journey waves section" id="how" aria-labelledby="how-h">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="how-h">Nothing to pay until it’s ready</h2>
+      <p class="muted">Small-batch sausages, made in Nairobi. Most orders are packed within the hour.</p>
+    </div>
+    <div class="track-line" id="line" aria-hidden="true"><i></i></div>
+    <ol>
+      <li><h3>Our own spice mix</h3><p class="muted">Made by hand in Nairobi, no fillers.</p></li>
+      <li><h3>Made fresh daily</h3><p class="muted">Order online. We cook and pack it fresh.</p></li>
+      <li><h3>Pay when ready</h3><p class="muted">No payment until we send the M-Pesa prompt.</p></li>
+      <li><h3>Delivered to your door</h3><p class="muted">Across Nairobi, straight from our kitchen. Follow it live.</p></li>
+    </ol>
+  </div>
+</section>`;
 }
 
 function reviewsSection(ctx: RenderContext) {
@@ -641,6 +713,7 @@ export async function renderLanding(ctx: RenderContext, meta: MetaWithLanding): 
     campaignRibbon(ctx),
     comparisonSection(),
     flavourSection(ctx),
+    chooseSection(ctx),
     landing
       ? `<section class="section wrap" aria-labelledby="deep-h">
           <p class="lede">${esc(landing.intro)}</p>
@@ -654,6 +727,7 @@ export async function renderLanding(ctx: RenderContext, meta: MetaWithLanding): 
             .join('')}
         </section>`
       : '',
+    howSection(),
     reviewsSection(ctx),
     cookingSection(ctx),
     meatsSection(ctx),
@@ -666,10 +740,11 @@ export async function renderLanding(ctx: RenderContext, meta: MetaWithLanding): 
 }
 
 function campaignRibbon(ctx: RenderContext): string {
-  if (ctx.campaign === 'standard' || !ctx.campaignHeadline) return '';
+  if (!ctx.campaignRibbon && ctx.campaign === 'standard') return '';
+  if (!ctx.campaignHeadline && !ctx.campaignRibbon) return '';
   return `<div class="ribbon campaign" role="note">
     <strong>${esc(ctx.campaignHeadline)}</strong>
-    <span>${esc(ctx.campaignRibbon)}</span>
+    ${ctx.campaignRibbon ? `<span>${esc(ctx.campaignRibbon)}</span>` : ''}
   </div>`;
 }
 
@@ -699,11 +774,11 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
         p.available
           ? `<div class="row">
                <div class="qty" role="group" aria-label="Quantity for ${esc(p.name)}">
-                 <button type="button" data-act="qty-down" data-arg="${esc(p.id)}" aria-label="One less">−</button>
-                 <output>1</output>
-                 <button type="button" data-act="qty-up" data-arg="${esc(p.id)}" aria-label="One more">+</button>
+                 <button type="button" data-act="order-qty" data-arg="${esc(p.id)}|-1" aria-label="One less">−</button>
+                 <output data-qty-for="${esc(p.id)}">1</output>
+                 <button type="button" data-act="order-qty" data-arg="${esc(p.id)}|1" aria-label="One more">+</button>
                </div>
-               <button type="button" class="btn go" data-act="add" data-arg="${esc(p.id)}">Add to bag</button>
+               <button type="button" class="btn go" data-act="add-order" data-arg="${esc(p.id)}">Add to bag</button>
              </div>`
           : `<button type="button" class="btn" disabled>${p.soldOut ? 'Sold out today' : 'Coming soon'}</button>`
       }

@@ -2,8 +2,9 @@
 dist/
 node_modules/
 
-# local Cloudflare state (D1 sqlite, caches)
+# local Cloudflare state (D1 sqlite, caches) & local backups
 .wrangler/
+backups/
 .dev.vars
 .env
 .env.*

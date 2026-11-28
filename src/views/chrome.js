@@ -1,39 +1,30 @@
 /**
- * App chrome: demo bar (DEMO_MODE only), seasonal campaign banner, header,
- * footer. All three are re-rendered whenever the route or the bag changes.
+ * App chrome: seasonal campaign banner, header, and footer.
+ * Re-rendered whenever the route or shopping bag changes.
  */
 import { state, bag, theme, ksh, plural } from '../store.js';
 import { $, esc, icon } from '../ui.js';
 
 const NAV = [
-  ['/shop', 'Shop'],
+  ['/order', 'Order packs'],
   ['/#how', 'How it works'],
   ['/track', 'Track order'],
   ['/about', 'About'],
-  ['/contact', 'Contact']
+  ['/contact', 'Contact'],
 ];
 
 export const SOCIAL = [
   ['TikTok', '@perfectbite00', 'https://www.tiktok.com/@perfectbite00'],
   ['Instagram', '@perfectbites254', 'https://www.instagram.com/perfectbites254'],
-  ['Instagram', '@kings_eatz', 'https://www.instagram.com/kings_eatz']
+  ['Instagram', '@kings_eatz', 'https://www.instagram.com/kings_eatz'],
 ];
 
 const isDark = () => theme.get() === 'dark';
+export const isDemo = () => state.boot?.demoMode === true;
 
-/* -------------------------------------------------------------------------- */
-/* Demo bar — Upgrade E. Never rendered when DEMO_MODE is false.              */
-/* -------------------------------------------------------------------------- */
-let demoCollapsed = (() => {
-  try {
-    return sessionStorage.getItem('pb254-demo-collapsed') === '1';
-  } catch {
-    return false;
-  }
-})();
-
-export function isDemo() {
-  return state.boot?.demoMode === true;
+let demoCollapsed = false;
+export function setDemoCollapsed(v) {
+  demoCollapsed = Boolean(v);
 }
 
 export function renderDemoBar(route) {
@@ -45,53 +36,46 @@ export function renderDemoBar(route) {
     return;
   }
   bar.hidden = false;
-  bar.className = `demo-bar${demoCollapsed ? ' collapsed' : ''}`;
-
-  const tab = (href, label, on, extra = '') =>
-    `<a href="${href}" ${on ? 'aria-current="page"' : ''} ${extra}>${label}</a>`;
-
-  const onTrack = route.name === 'track';
+  bar.classList.toggle('collapsed', demoCollapsed);
+  const here = route?.name;
   bar.innerHTML = `<div class="wrap">
     <button type="button" class="demo-toggle" data-act="demo-toggle" aria-expanded="${!demoCollapsed}">
-      Pitch preview ${icon(demoCollapsed ? 'chevron' : 'close')}
+      <b>Pitch preview</b> <span>${demoCollapsed ? 'Show views' : 'Hide'}</span>
     </button>
-    <span class="demo-hint">Example data — nothing is charged. Jump between the three screens:</span>
-    <nav aria-label="Demo views">
-      ${tab('/', 'Customer', route.name !== 'kitchen' && route.name !== 'admin')}
-      ${tab('/track/PB-1042?t=demo-token-1042', 'Track #PB-1042', onTrack)}
-      ${tab('/staff', 'Staff (/staff)', route.name === 'kitchen')}
-      ${tab('/admin', 'Owner (/admin)', route.name === 'admin')}
+    <span class="demo-hint">Switch views during the pitch — disabled automatically in production.</span>
+    <nav aria-label="Pitch preview views">
+      <a href="/" ${here === 'home' ? 'aria-current="page"' : ''}>Storefront</a>
+      <a href="/order" ${here === 'order' ? 'aria-current="page"' : ''}>Fast order</a>
+      <a href="/track/PB-1042?t=demo-token-1042" ${here === 'track' ? 'aria-current="page"' : ''}>Live tracker</a>
+      <a href="/staff" ${here === 'kitchen' ? 'aria-current="page"' : ''}>Kitchen (1111)</a>
+      <a href="/admin" ${here === 'admin' ? 'aria-current="page"' : ''}>Owner (2540)</a>
       <button type="button" data-act="demo-reset">Reset demo data</button>
     </nav>
   </div>`;
 }
 
 /* -------------------------------------------------------------------------- */
-/* Seasonal campaign banner — Upgrade B                                       */
+/* Seasonal campaign banner                                                   */
 /* -------------------------------------------------------------------------- */
 export function renderBanner(home = true) {
   const banner = $('#banner');
   if (!banner) return;
   const campaign = state.boot?.campaign ?? 'standard';
   const headline = state.boot?.campaignHeadline ?? '';
+  const ribbon = state.boot?.campaignRibbon ?? state.boot?.campaignMeta?.ribbon ?? '';
   document.documentElement.dataset.campaign = campaign;
 
-  if (campaign === 'standard' || !headline) {
+  if ((campaign === 'standard' && !ribbon) || (!headline && !ribbon)) {
     banner.hidden = true;
     banner.innerHTML = '';
     return;
   }
 
-  const meta = {
-    christmas: 'Order by 20 December for delivery before the 24th',
-    easter: 'Family bundles packed cold, ready for the grill'
-  };
-
   banner.hidden = false;
   banner.innerHTML = `<div class="wrap">
-    <b>${esc(headline)}</b>
-    <span>${esc(meta[campaign] ?? '')}</span>
-    ${home ? `<a href="/shop">Shop the drop</a>` : ''}
+    ${headline ? `<b>${esc(headline)}</b>` : ''}
+    ${ribbon ? `<span>${esc(ribbon)}</span>` : ''}
+    ${home ? `<a href="/order">Order your pack</a>` : ''}
   </div>`;
 }
 
@@ -109,8 +93,8 @@ export function renderHeader(route) {
   }
 
   const n = bag.count();
-  const isActive = href => {
-    if (href === '/shop') return route.section === 'packs' || route.name === 'product';
+  const isActive = (href) => {
+    if (href === '/order') return route.name === 'order' || route.name === 'product';
     if (href === '/track') return route.name === 'track';
     if (href === '/about') return route.name === 'about';
     if (href === '/contact') return route.name === 'contact';
@@ -120,13 +104,14 @@ export function renderHeader(route) {
   top.innerHTML = `<div class="wrap">
     <button class="icon menu-btn" data-act="menu" aria-label="Menu" aria-expanded="false" aria-controls="nav">${icon('menu')}</button>
     <a class="logo" href="/" aria-label="Perfect Bite 254, home"><img src="/img/logo.png" alt="Perfect Bite 254" width="148" height="44"></a>
-    <nav id="nav" aria-label="Main">${NAV.map(([href, label]) =>
-      `<a href="${href}" ${isActive(href) ? 'aria-current="page"' : ''}>${label}</a>`
+    <nav id="nav" aria-label="Main">${NAV.map(
+      ([href, label]) =>
+        `<a href="${href}" ${isActive(href) ? 'aria-current="page"' : ''}>${label}</a>`,
     ).join('')}</nav>
     <div class="end">
       <button class="icon" data-act="search" aria-label="Search">${icon('search')}</button>
       <button class="icon" data-act="theme" aria-label="Switch to ${isDark() ? 'light' : 'dark'} mode">${icon(
-        isDark() ? 'sun' : 'moon'
+        isDark() ? 'sun' : 'moon',
       )}</button>
       <button class="btn go sm" id="bagBtn" data-act="bag" aria-label="Bag, ${plural(n, 'item')}">
         ${icon('bag')}<span class="hide-xs">Bag</span><span class="bagcount">${n}</span>
@@ -148,10 +133,12 @@ export function renderFooter(route) {
     return;
   }
 
-  const { whatsapp, phone } = state.boot?.settings ?? {};
+  const { whatsapp, phone, deliveryNote } = state.boot?.settings ?? {};
   const contact = [
-    whatsapp ? `<li><a href="https://wa.me/254${esc(String(whatsapp).slice(1))}" target="_blank" rel="noopener">WhatsApp ${esc(whatsapp)}</a></li>` : '',
-    phone ? `<li><a href="tel:${esc(phone)}">Call ${esc(phone)}</a></li>` : ''
+    whatsapp
+      ? `<li><a href="https://wa.me/254${esc(String(whatsapp).slice(1))}" target="_blank" rel="noopener">WhatsApp ${esc(whatsapp)}</a></li>`
+      : '',
+    phone ? `<li><a href="tel:${esc(phone)}">Call ${esc(phone)}</a></li>` : '',
   ].join('');
 
   foot.innerHTML = `<div class="waves" aria-hidden="true"></div>
@@ -159,10 +146,10 @@ export function renderFooter(route) {
     <div class="stack">
       <img src="/img/logo.png" alt="Perfect Bite 254" width="190" height="56" loading="lazy">
       <p>Made fresh daily. Paid when it is ready.</p>
-      <p class="small muted">Small-batch pork sausages, hand-made in Nairobi. We deliver across Nairobi only for now.</p>
+      <p class="small muted">${esc(deliveryNote || 'Small-batch pork sausages, hand-made in Nairobi.')}</p>
     </div>
     <div><h4>Shop</h4><ul>
-      <li><a href="/shop">Flavours</a></li>
+      <li><a href="/order">Flavours &amp; packs</a></li>
       <li><a href="/track">Track order</a></li>
       <li><a href="/about">About</a></li>
       <li><a href="/faq">FAQ</a></li>
@@ -206,17 +193,11 @@ export function onScroll() {
   for (const img of document.querySelectorAll('[data-spin]')) {
     const b = img.getBoundingClientRect();
     if (b.bottom > 0 && b.top < innerHeight) {
-      img.style.setProperty('--spin', `${(((b.top - innerHeight / 2) / innerHeight) * 28).toFixed(1)}deg`);
+      img.style.setProperty(
+        '--spin',
+        `${(((b.top - innerHeight / 2) / innerHeight) * 28).toFixed(1)}deg`,
+      );
     }
-  }
-}
-
-export function setDemoCollapsed(value) {
-  demoCollapsed = value;
-  try {
-    sessionStorage.setItem('pb254-demo-collapsed', value ? '1' : '0');
-  } catch {
-    /* storage unavailable */
   }
 }
 

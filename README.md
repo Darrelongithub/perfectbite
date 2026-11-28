@@ -1,176 +1,128 @@
 # Perfect Bite 254
 
-The production storefront and the back-of-house operating system for
-**Perfect Bite 254** — a charcoal-grilled goat-meat pack business in Nairobi
-that sells out daily and runs the whole shop from a phone.
+The production storefront and back-of-house operating system for
+**Perfect Bite 254** — small-batch gourmet sausages made daily in Nairobi and
+run end-to-end from a phone.
 
-`perfectbite.co.ke` · Cloudflare Pages + Pages Functions + D1 · **$0/month**
+`perfectbite.co.ke` · Cloudflare Pages + Pages Functions + D1 · **Node `>=22.12.0`**
 
 ---
 
 ## Why this is not a brochure site
 
-The original approved design was a single HTML file: beautiful, but it could not
-take an order. This is that design, pixel for pixel, plus the machinery behind
-it — and the machinery is the part that makes the business work:
+- **Built to be found.** Every public page (`/`, `/order`, `/product/:id`,
+  `/pork-sausages-nairobi`, `/cheese-sausages-kenya`, `/choma-packs-nairobi`,
+  `/about`, `/faq`, `/contact`) is server-rendered at the edge with real copy,
+  canonical URLs, Open Graph tags, and JSON-LD, alongside `/merchant-feed.xml`
+  and `/sitemap.xml`.
+- **Server-authoritative pricing.** Bag subtotals, Nairobi estate/Pickup Mtaani
+  fees, percentage and fixed-KSh coupons (`min_spend`, `max_uses`, `expires_at`)
+  are all computed in `functions/`. Client-supplied totals are ignored.
+- **Money gates dispatch.** A pack cannot move from `2 Pack ready` to
+  `4 Out for delivery` until Paystack M-Pesa (webhook or direct transaction
+  verification) or an owner-verified M-Pesa receipt confirms `3 Payment confirmed`.
+- **Customer live tracker.** `/track/PB-xxxx` polls with ETag revalidation,
+  triggers M-Pesa STK Push, handles Paystack OTP challenges, verifies payment
+  directly if a webhook lags, and lets a buyer submit a manual M-Pesa receipt
+  claim for owner verification if STK Push times out.
+- **Kitchen live board (`/staff`) & Owner console (`/admin`).** Role-scoped
+  salted-PIN sessions (`HttpOnly`, `SameSite=Strict`), session epoch revocation,
+  first-boot owner PIN setup and live PIN rotation in D1, order search/filter,
+  cancellations (with coupon slot rollback), full/partial refunds, lossless
+  menu editing, CSV exports, and operational JSON/SQL backups.
+- **Strict Demo vs Production isolation.** Separate `[env.demo]` (pitch mode,
+  `DEMO_MODE=true`, `0002_demo_seed.sql`) and `[env.production]` (`DEMO_MODE=false`,
+  clean `0002_prod_seed.sql`), guarded by `tools/preflight.mjs`.
 
-- **It is built to be found.** Every public page is server-rendered at the edge
-  with real copy, canonical URLs and structured data, so Google, Bing, WhatsApp,
-  Instagram and TikTok all see a finished page. Plus a free Google Shopping feed,
-  a live sitemap, three search-intent landing pages and UTM attribution on every
-  order — acquisition at $0 ad spend.
-- **It sells before it asks.** `/` is a sales page: desire, proof, objection
-  handling, then the order. `/order` is the fast menu for repeat buyers who just
-  want the packs.
-- **Orders are priced by the server.** The bag, the delivery fee and the coupon
-  are all recomputed in `functions/`. A tampered request changes nothing.
-- **Money gates the kitchen.** A pack cannot leave the shop until Paystack (or a
-  verified M-Pesa code, when the owner allows offline payments) confirms the
-  payment. There is no "dispatch anyway" button.
-- **The customer watches it happen.** `/track/PB-1042` polls every 4 seconds and
-  walks through six real states, from *Order received* to *Delivered*.
-- **The kitchen runs on a live board.** `/staff` chimes on new tickets, shows each
-  person only their own stage, and advances with one tap.
-- **The owner runs the shop from `/admin`.** Prices, stock, delivery fees,
-  coupons, staff PINs, seasonal theme, offline payments and the leads export.
+---
 
-Everything visual — the plate wheel, the three flavours, the Bag, the M-Pesa
-tracker, 47 counties and 290 constituencies — is the approved design, unchanged.
+## Prerequisites
+
+- **Node.js `>=22.12.0`** (pinned in `.nvmrc`, `.node-version`, and `package.json`
+  to match Wrangler 4's runtime requirement).
 
 ---
 
 ## Quick start
 
 ```bash
+nvm use                  # Node >= 22.12.0
 npm install
-npm run db:local     # create + seed the local database
-npm run preview      # build, then serve on http://localhost:8788
+
+# Local clean production-seed DB:
+npm run db:local
+
+# OR local pitch/demo DB (sample orders PB-1033..PB-1042 + sample reviews):
+npm run db:demo
+
+# Build & serve locally on http://localhost:8788
+npm run preview
 ```
 
-| Then visit | To see |
+| Route | Purpose |
 | --- | --- |
-| `/` | The storefront |
-| `/order` | The fast repeat-buyer menu |
-| `/checkout` | Real checkout with area fees and coupons |
-| `/track/PB-1042` | A live tracker (demo order) |
-| `/staff` | Kitchen board — PIN `1111` |
-| `/admin` | Owner panel — PIN `2540` (demo mode only) |
+| `/` | Server-rendered sales page with interactive 3-pack wheel & flavour chooser |
+| `/order` | Fast repeat-buyer menu with per-pack quantity controls |
+| `/checkout` | Checkout across 25 Nairobi zones + Pickup Mtaani + coupons |
+| `/track/PB-1042?t=demo-token-1042` | Live order tracker (when seeded with `npm run db:demo`) |
+| `/staff` | Kitchen / Packing / Dispatch board (`1111` / `2222` / `3333` in demo seed) |
+| `/admin` | Owner console (`2540` in demo mode; first-boot setup or `OWNER_PIN_HASH` in production) |
 
-`npm test` runs 108 tests against a real server: pricing, security invariants,
-search rendering, attribution, and a DOM render of every route.
+Run the full verification suite (build, TypeScript check, 5 live server suites
+plus isolated `ENVIRONMENT=production` smoke audit):
 
-Full deployment, going live with M-Pesa and troubleshooting:
-**[OPERATIONS.md](./OPERATIONS.md)**.
+```bash
+npm test
+```
+
+Full deployment, environment separation, M-Pesa onboarding, failure/refund
+runbooks, and D1 backup/recovery procedures live in **[OPERATIONS.md](./OPERATIONS.md)**.
 
 ---
 
-## How it is built
+## Repository layout
 
 ```
-src/                        storefront app (vanilla ES modules, no framework)
-  main.js                   boot, routing, global state
-  views/                    one module per screen
-  styles.css                the approved design system
+src/                        storefront & portals (vanilla ES modules, ~149 KB bundled)
+  main.js                   boot, session hydration, routing, actions & form handlers
+  views/                    chrome, marketing, home, shop, track, staff, admin
+  app.css                   design system & responsive layout
   geo.js                    47 counties, 290 constituencies
-  api.js store.js router.js thin clients for the API, state, clean URLs
-  seo-copy.js               ONE source of words, imported by worker and browser
-  track-analytics.js        UTM capture, pixels, WhatsApp share
+  api.js store.js router.js API client, reactive store, clean URLs & legacy hash map
+  seo-copy.js               shared copy imported by both Cloudflare Worker and browser
+  track-analytics.js        UTM attribution, GA4 / Meta / TikTok pixels, verified Purchase dedupe
 
-functions/                  the whole backend, running at the edge
-  [[path]].ts               single entry: /api/* → router, everything else → files/shell
-  lib/orders.ts             the order state machine and the money invariants
-  lib/crypto.ts             sessions, salted PINs, HMAC signing
-  lib/paystack.ts           STK push + webhook signature verification
-  lib/ratelimit.ts          fixed-window limits in D1 (survive across edge nodes)
-  lib/bootstrap.ts          the one allow-listed public payload
-  lib/seo.ts render.ts      server-render every public page + JSON-LD + feeds
+functions/                  Cloudflare Pages Functions backend (TypeScript)
+  [[path]].ts               edge entry: /api/*, feeds, SSR public pages, noindex private shells
+  lib/http.ts               CSP & security headers, strict assertSameOrigin(), JSON helpers
+  lib/orders.ts             order state machine, coupons v2, claims, cancellations, refunds
+  lib/crypto.ts             HMAC sessions, salted PINs, D1 owner credential setup & rotation
+  lib/paystack.ts           M-Pesa STK charge, OTP submit, verify, refund & HMAC-SHA512 webhook
+  lib/ratelimit.ts          D1 fixed-window rate limits
+  lib/seo.ts render.ts      edge SSR HTML, JSON-LD, sitemap & Google Merchant feed
   lib/routes/               public, track, staff, admin, media
-  lib/routes/               public, track, staff, admin, media
 
-migrations/0001_init.sql    schema (products, areas, coupons, staff, settings,
-                            orders, audit_log, leads, rate_limits)
-migrations/0003_*.sql       reviews + orders.utm_* attribution
-migrations/seeds/           demo seed + production seed
+migrations/
+  0001_init.sql .. 0006_production_features.sql   idempotent D1 schema migrations
+  seeds/0002_prod_seed.sql                        clean production catalog (0 orders, 0 reviews)
+  seeds/0002_demo_seed.sql                        pitch demo dataset (sample orders & reviews)
 
-public/                     fonts, images, _headers, _redirects, robots.txt
-tests/                      api.test.mjs (54) · seo.test.mjs (35) · ui-render.test.mjs (19)
-tools/                      build, local db, test runner, asset extraction, pin hash
-docs/reference/             the approved original HTML, archived untouched
+public/                     fonts, images, _headers (CSP), _redirects, robots.txt
+tools/                      build, db-local, db-backup, preflight, pin-hash, test, test-production
+tests/                      api, seo, ui-render, production-readiness, audit
 ```
 
-### The growth engine
-
-| Piece | What it does | Where |
-| --- | --- | --- |
-| Server-rendered pages | Real HTML for crawlers and first paint | `functions/lib/seo.ts` |
-| Three landing pages | Pork · Cheese/Chilli Honey · Choma, each its own intent | `src/seo-copy.js` |
-| JSON-LD | LocalBusiness, Product+Offer, AggregateRating, FAQPage | `functions/lib/seo.ts` |
-| Merchant feed | Google Shopping & Images, from live D1 prices | `GET /merchant-feed.xml` |
-| Sitemap & robots | Every public URL; private routes closed | `GET /sitemap.xml` |
-| UTM attribution | `orders.utm_source` → "Where Orders Come From" | `/admin → Marketing` |
-| Pixels | GA4 / Meta / TikTok, only when configured | `src/track-analytics.js` |
-| Review loop | Verified 1-per-order reviews, owner-approved | `/track/:id` → `/admin` |
-| Referral loop | WhatsApp share with attribution built in | `/track/:id` |
-
-### The five upgrades
-
-1. **Mobile flavour pills** — Classic · Chilli Honey · Cheese sit directly under
-   the plate wheel on screens ≤600px, above the headline, sized for a thumb.
-2. **Seasonal campaigns** — one click in `/admin` switches Standard / Christmas /
-   Easter: gold trim, ribbon and an editable promo headline. No snow animations.
-3. **Real Nairobi delivery** — 24 seeded areas with the agreed fees (Kilimani
-   KSh 250 … Rongai KSh 450) plus a Pickup Mtaani point at KSh 150. All editable,
-   addable and deletable in `/admin`.
-4. **Non-breaking prices** — every amount renders as `KSh\u00A02,550`, so
-   "Resend M-Pesa prompt (KSh 2,550)" never wraps on a 390px phone.
-5. **Demo mode** — `DEMO_MODE=true` gives a pitch-ready build: a collapsible demo
-   bar, one-tap "Approve M-Pesa", and "Reset demo data". Flip it to `false` and
-   every trace of that disappears, leaving real STK pushes and signed webhooks.
-
-### Design decisions worth knowing
-
-- **No framework.** The approved UI is hand-tuned CSS and DOM; a framework would
-  mean rewriting it and risking the look. Vanilla modules keep the whole
-  storefront under 100 KB, hashed and immutably cached.
-- **The HTML payload is ~1.5 KB.** Fonts and photos were extracted from the
-  original base64 blobs into `/fonts` and `/img`, so the first paint does not
-  download the entire brand.
-- **Clean URLs are real URLs.** `/shop`, `/track/PB-1042` and `/admin/campaign`
-  all return 200 if typed, refreshed or shared. Legacy `#kitchen`, `#admin` and
-  `#track/PB-1042` links still land in the right place.
-- **One database, no ORM.** D1 is SQLite; the queries are readable and the
-  migrations are plain SQL.
-
 ---
 
-## The invariants the tests defend
+## Key production invariants
 
-| Rule | Test |
+| Invariant | Verified in |
 | --- | --- |
-| Prices, fees and discounts are recomputed server-side | `api` → order creation |
-| `2 → 4` is refused without payment | `api` → payment-locked dispatch |
-| `2 → 3` needs a verified payment | `api` → Paystack webhook, offline receipts |
-| A receipt code pays only one order | `api` → receipt uniqueness |
-| A signed webhook with the wrong amount is refused | `api` → Paystack webhook |
-| Staff cannot read revenue, leads or other staff | `api` → role isolation |
-| A paused login stops working immediately | `api` → PIN/session hardening |
-| Order tracking needs the capability token | `api` → tracking access control |
-| Every route renders without a console error | `ui` → render smoke |
-| Prices never break across lines on mobile | `ui` → non-breaking prices |
-| Every public page is server-rendered with valid JSON-LD | `seo` → landing pages |
-| Private routes are noindex and uncacheable | `seo` → private routes |
-| The Merchant feed and sitemap match live D1 prices | `seo` → feeds and sitemap |
-| A UTM tag lands on the order and the report | `seo` → attribution |
-| A review needs a delivered order and approval | `seo` → customer reviews |
-
----
-
-## Status
-
-Working and verified: storefront, checkout, tracker, kitchen board, owner panel,
-Paystack integration, campaigns, demo mode, server-rendered SEO and the traction
-engine, **108 passing tests**, clean deploy on Pages with D1.
-
-Deliberately not built: online card payments, multiple outlets, rider tracking
-on a map, email. Each is a decision, not an omission — see OPERATIONS.md for the
-reasoning behind the flow.
+| Prices, delivery fees, and `pct`/`fixed` coupons are computed server-side | `tests/api.test.mjs`, `tests/production-readiness.test.mjs` |
+| Unpaid checkout fires `order_placed`; `purchase` fires once only after verified payment | `tests/production-readiness.test.mjs` |
+| Static `_headers` and SSR responses emit the exact same scoped `Content-Security-Policy` | `tests/production-readiness.test.mjs`, `tools/preflight.mjs` |
+| `assertSameOrigin()` enforces exact origin in production (rejects `localhost` & `.e2b.app`) | `tools/test-production.mjs` |
+| Demo endpoints (`/api/demo/reset`, `/api/orders/:id/approve`) return `404` outside demo mode | `tools/test-production.mjs` |
+| `2 → 4` dispatch is blocked until verified payment (`2 → 3`); claimed receipts require owner check | `tests/api.test.mjs`, `tests/production-readiness.test.mjs` |
+| Unpaid cancellation restores coupon usage; refunds adjust net revenue | `tests/production-readiness.test.mjs` |
+| Owner & staff PIN rotation immediately invalidates existing session cookies | `tests/audit.test.mjs`, `tools/test-production.mjs` |

@@ -1,29 +1,23 @@
 /**
- * Marketing plumbing: attribution capture, pixel events, WhatsApp sharing.
+ * Marketing plumbing: attribution capture, pixel events, WhatsApp sharing,
+ * and cooking clip embeds.
  *
- * Design rules, in order of importance:
- *
+ * Design rules:
  *  1. Nothing here may break the shop. Every third-party call is wrapped in
- *     try/catch and every pixel is loaded defensively — a blocked tracker, an
- *     ad-blocker, a corporate proxy or a typo in the owner's pixel ID must
- *     never stop someone ordering a pack.
- *  2. No cookie is required for attribution. The UTM parameters are read from
- *     the URL on the first page view, stored in localStorage, and sent with the
- *     order. That survives the common "phone browser blocks third-party
- *     cookies" case that would otherwise report every M-Pesa sale as direct.
- *  3. No pixel script is injected unless the owner configured an ID. A shop
- *     with no marketing setup therefore ships zero third-party JavaScript.
- *
- * Events fired (standard e-commerce names, so Meta/TikTok/GA4 audiences and
- * lookalikes build themselves):
- *   ViewContent      on a product page
- *   AddToCart        on adding a pack
- *   InitiateCheckout on reaching checkout with a non-empty bag
- *   Purchase         on order creation, with KES value and the order id
+ *     try/catch and every pixel is loaded defensively.
+ *  2. No cookie is required for attribution. First-touch UTM parameters are
+ *     stored in localStorage and attached to order creation.
+ *  3. No pixel script is injected unless the owner configured an ID.
+ *  4. Unpaid order placement (`OrderPlaced`) is NEVER reported as `Purchase`.
+ *     `Purchase` / GA4 `purchase` fires ONLY after verified M-Pesa payment
+ *     (`order.paid && order.receipt`), deduplicated by `order.id`.
  */
 
 const KEY = 'pb254-source';
-const MAX_AGE = 1000 * 60 * 60 * 24 * 30; // 30 days, same as most ad platforms
+const PURCHASED_KEY = 'pb254-purchased-orders';
+const MAX_AGE = 1000 * 60 * 60 * 24 * 30; // 30 days
+
+const purchasedInMemory = new Set();
 
 /* -------------------------------------------------------------------------- */
 /* Attribution                                                                */
@@ -38,23 +32,18 @@ const readStore = () => {
     if (Date.now() - Number(parsed.at ?? 0) > MAX_AGE) return null;
     return parsed;
   } catch {
-    return null; // private mode, disabled storage, corrupt value
+    return null;
   }
 };
 
-const writeStore = source => {
+const writeStore = (source) => {
   try {
     localStorage.setItem(KEY, JSON.stringify({ ...source, at: Date.now() }));
   } catch {
-    /* storage unavailable: attribution is simply not recorded */
+    /* storage unavailable */
   }
 };
 
-/**
- * Classify a referrer into the channel names the owner thinks in. This matters
- * because most Kenyan traffic arrives from an in-app browser, where the
- * `Referer` header is stripped and only these names make the report readable.
- */
 export function classifyReferrer(referrer) {
   if (!referrer) return '';
   let host = '';
@@ -63,7 +52,9 @@ export function classifyReferrer(referrer) {
   } catch {
     return '';
   }
-  if (location.hostname.endsWith(host)) return ''; // internal navigation
+  if (typeof location !== 'undefined' && location.hostname && location.hostname.endsWith(host)) {
+    return '';
+  }
   if (/google\./.test(host)) return 'google';
   if (/(instagram|ig\.me)/.test(host)) return 'ig_bio';
   if (/tiktok/.test(host)) return 'tiktok';
@@ -72,22 +63,11 @@ export function classifyReferrer(referrer) {
   return 'referral';
 }
 
-/**
- * Captures `?utm_source=…` on the first page view of a session and remembers
- * the first (not the most recent) touch, so a customer who lands from TikTok
- * and later clicks a WhatsApp share is still credited to TikTok.
- */
 export function captureSource() {
   const params = new URLSearchParams(location.search);
   const tagged = params.get('utm_source');
   const existing = readStore();
 
-  /**
-   * First touch wins, with one exception: a stored "direct" is not a real
-   * channel, it is the absence of one, so an explicit UTM may replace it. That
-   * keeps a genuine first-touch attribution while still crediting the channel
-   * when a visitor's first page was the bare homepage.
-   */
   if (existing?.utmSource && existing.utmSource !== 'direct') return existing;
 
   const referrer = classifyReferrer(document.referrer);
@@ -95,13 +75,12 @@ export function captureSource() {
     utmSource: tagged || referrer || 'direct',
     utmMedium: params.get('utm_medium') || (referrer ? 'referral' : ''),
     utmCampaign: params.get('utm_campaign') || '',
-    referrer
+    referrer,
   };
   writeStore(source);
   return source;
 }
 
-/** The payload `/api/orders` accepts as `source`. */
 export const sourcePayload = () => {
   const s = readStore();
   if (!s) return { utmSource: 'direct' };
@@ -109,13 +88,12 @@ export const sourcePayload = () => {
     utmSource: s.utmSource || 'direct',
     utmMedium: s.utmMedium || '',
     utmCampaign: s.utmCampaign || '',
-    referrer: s.referrer || ''
+    referrer: s.referrer || '',
   };
 };
 
-/** Marketing settings from /api/bootstrap, set once at boot. */
 let boot = null;
-export const setBoot = b => {
+export const setBoot = (b) => {
   boot = b;
 };
 const marketing = () => boot?.marketing;
@@ -135,14 +113,15 @@ const loadScript = (src, attrs = {}) => {
   return el;
 };
 
-/** Injects only the trackers the owner actually configured. */
 export function loadPixels(settings) {
   if (pixelsLoaded || !settings) return;
   pixelsLoaded = true;
 
   try {
     if (settings.ga4Id) {
-      loadScript(`https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(settings.ga4Id)}`);
+      loadScript(
+        `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(settings.ga4Id)}`,
+      );
       window.dataLayer = window.dataLayer || [];
       window.gtag = function gtag() {
         window.dataLayer.push(arguments);
@@ -158,10 +137,26 @@ export function loadPixels(settings) {
     if (settings.tiktokPixelId) {
       window.TiktokAnalyticsObject = 'ttq';
       const queue = (window.ttq = window.ttq || []);
-      queue.methods = ['page', 'track', 'identify', 'instances', 'debug', 'on', 'off', 'once', 'ready', 'alias', 'group', 'enableCookie', 'disableCookie'];
+      queue.methods = [
+        'page',
+        'track',
+        'identify',
+        'instances',
+        'debug',
+        'on',
+        'off',
+        'once',
+        'ready',
+        'alias',
+        'group',
+        'enableCookie',
+        'disableCookie',
+      ];
       queue.push(['init', settings.tiktokPixelId]);
       queue.push(['track', 'PageView']);
-      loadScript(`https://analytics.tiktok.com/i18n/pixel/events.js?sdkid=${encodeURIComponent(settings.tiktokPixelId)}&lib=ttq`);
+      loadScript(
+        `https://analytics.tiktok.com/i18n/pixel/events.js?sdkid=${encodeURIComponent(settings.tiktokPixelId)}&lib=ttq`,
+      );
     }
   } catch {
     /* ignore */
@@ -169,8 +164,6 @@ export function loadPixels(settings) {
 
   try {
     if (settings.metaPixelId) {
-      /* Meta's own bootstrap, inlined so no extra request is needed before the
-         first event. `fbq.callMethod` is only bound once fbevents.js loads. */
       const fbq = function () {
         if (fbq.callMethod) fbq.callMethod.apply(fbq, arguments);
         else fbq.queue.push(arguments);
@@ -191,72 +184,188 @@ export function loadPixels(settings) {
 }
 
 /**
- * Fire one standard e-commerce event at every configured destination.
- * Silent by design: analytics must never surface an error to a customer.
+ * GA4 standard snake_case e-commerce event mapping.
+ */
+const GA4_EVENT_NAMES = {
+  ViewContent: 'view_item',
+  AddToCart: 'add_to_cart',
+  InitiateCheckout: 'begin_checkout',
+  OrderPlaced: 'order_placed',
+  Purchase: 'purchase',
+};
+
+function normalizeGaItems(items) {
+  if (!Array.isArray(items) || !items.length) return undefined;
+  return items.map((it) => ({
+    item_id: it.item_id ?? it.id ?? it.productId,
+    item_name: it.item_name ?? it.name,
+    price: Number(it.price ?? it.unitPrice ?? 0),
+    quantity: Number(it.quantity ?? it.qty ?? 1),
+  }));
+}
+
+/**
+ * Fire an e-commerce event at configured analytics destinations.
+ * Note: `OrderPlaced` records unpaid order submission; `Purchase` is reserved
+ * strictly for verified payments via `trackVerifiedPurchaseOnce(order)`.
  */
 export function trackEvent(name, payload = {}) {
   const s = marketing();
   if (!s) return;
   const value = Number(payload.value ?? 0);
+  const txId = payload.transactionId ?? payload.orderId ?? undefined;
+  const shipping = payload.shipping ?? payload.fee ?? undefined;
+  const coupon = payload.coupon ?? undefined;
+  const gaItems = normalizeGaItems(payload.items);
+  const gaName = GA4_EVENT_NAMES[name] || name;
 
   try {
-    window.gtag?.('event', name, {
+    const gaParams = {
       currency: 'KES',
       value,
-      items: payload.items ?? undefined,
-      transaction_id: payload.transactionId ?? undefined
-    });
+      ...(txId ? { transaction_id: txId } : {}),
+      ...(shipping !== undefined ? { shipping: Number(shipping) } : {}),
+      ...(coupon ? { coupon } : {}),
+      ...(gaItems ? { items: gaItems } : {}),
+    };
+    window.gtag?.('event', gaName, gaParams);
   } catch {
     /* ignore */
   }
+
   try {
-    const map = { ViewContent: 'ViewContent', AddToCart: 'AddToCart', InitiateCheckout: 'InitiateCheckout', Purchase: 'Purchase' };
-    if (map[name]) {
-      window.ttq?.push?.(['track', map[name], { content_id: payload.contentId, content_type: 'product', currency: 'KES', value }]);
+    const ttMap = {
+      ViewContent: 'ViewContent',
+      AddToCart: 'AddToCart',
+      InitiateCheckout: 'InitiateCheckout',
+      OrderPlaced: 'PlaceAnOrder',
+      Purchase: 'CompletePayment',
+    };
+    if (ttMap[name]) {
+      const ttParams = {
+        content_id: payload.contentId ?? gaItems?.[0]?.item_id,
+        content_type: 'product',
+        currency: 'KES',
+        value,
+        ...(txId ? { event_id: txId } : {}),
+      };
+      if (typeof window.ttq?.track === 'function') {
+        window.ttq.track(ttMap[name], ttParams);
+      } else {
+        window.ttq?.push?.(['track', ttMap[name], ttParams]);
+      }
     }
   } catch {
     /* ignore */
   }
+
   try {
-    if (['ViewContent', 'AddToCart', 'InitiateCheckout', 'Purchase'].includes(name)) {
-      window.fbq?.('track', name, { currency: 'KES', value, content_ids: payload.contentId ? [payload.contentId] : undefined, content_type: 'product' });
+    if (name === 'OrderPlaced') {
+      window.fbq?.('trackCustom', 'OrderPlaced', {
+        currency: 'KES',
+        value,
+        order_id: txId,
+      });
+    } else if (['ViewContent', 'AddToCart', 'InitiateCheckout', 'Purchase'].includes(name)) {
+      const params = {
+        currency: 'KES',
+        value,
+        content_ids: payload.contentId ? [payload.contentId] : gaItems ? gaItems.map((i) => i.item_id) : undefined,
+        content_type: 'product',
+      };
+      if (name === 'Purchase' && txId) {
+        window.fbq?.('track', 'Purchase', params, { eventID: `purchase_${txId}` });
+      } else {
+        window.fbq?.('track', name, params);
+      }
     }
   } catch {
     /* ignore */
   }
 }
 
-/* -------------------------------------------------------------------------- */
-/* WhatsApp referral loop                                                     */
-/* -------------------------------------------------------------------------- */
+function readStoredList(storage) {
+  try {
+    const list = JSON.parse(storage?.getItem?.(PURCHASED_KEY) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function hasRecordedPurchase(orderId) {
+  if (!orderId) return true;
+  if (purchasedInMemory.has(orderId)) return true;
+  if (typeof sessionStorage !== 'undefined' && readStoredList(sessionStorage).includes(orderId)) return true;
+  if (typeof localStorage !== 'undefined' && readStoredList(localStorage).includes(orderId)) return true;
+  return false;
+}
+
+function markRecordedPurchase(orderId) {
+  purchasedInMemory.add(orderId);
+  for (const storage of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null,
+  ]) {
+    if (!storage) continue;
+    try {
+      const list = readStoredList(storage).filter((x) => typeof x === 'string' && x !== orderId);
+      list.push(orderId);
+      storage.setItem(PURCHASED_KEY, JSON.stringify(list.slice(-100)));
+    } catch {
+      /* ignore */
+    }
+  }
+}
 
 /**
- * A pre-filled share link. The `utm_source=whatsapp_share` is the point: when
- * the recipient opens it and orders, the sale is attributed to the referral,
- * which is how the owner sees word-of-mouth in the traction report instead of
- * guessing.
+ * Fires `Purchase` / GA4 `purchase` ONLY when the order has a verified payment
+ * (`order.status >= 3 && order.receipt && !order.cancelled`) and NEVER more than once per `order.id`.
  */
+export function trackVerifiedPurchaseOnce(order) {
+  if (!order || !order.id || order.cancelled || !(order.status >= 3 && order.receipt)) return false;
+  if (hasRecordedPurchase(order.id)) return false;
+  markRecordedPurchase(order.id);
+  const items = normalizeGaItems(order.items);
+  trackEvent('Purchase', {
+    value: order.total,
+    transactionId: order.id,
+    shipping: order.fee,
+    coupon: order.coupon,
+    contentId: items?.[0]?.item_id,
+    items,
+  });
+  return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* WhatsApp referral loop & clip embeds                                       */
+/* -------------------------------------------------------------------------- */
+
 export function shareUrl(path = '/', text = '') {
   const base = location.origin;
   const url = `${base}${path}${path.includes('?') ? '&' : '?'}utm_source=whatsapp_share&utm_medium=referral`;
-  /* Absolute, always: a relative link arrives dead in a WhatsApp chat. */
-  const words = text || 'These are the best sausages I have had in Nairobi — 800g packs, made by hand, and you pay by M-Pesa only when your pack is ready.';
+  const words =
+    text ||
+    'These are the best sausages I have had in Nairobi — 800g packs, made by hand, and you pay by M-Pesa only when your pack is ready.';
   return `https://wa.me/?text=${encodeURIComponent(`${words} ${url}`)}`;
 }
-/**
- * A pasted clip link becomes an inline player. The owner pastes a normal
- * TikTok/Instagram/YouTube share link; we recognise the three shapes that can
- * actually be embedded and otherwise keep it a plain link, so a link we cannot
- * embed still works instead of rendering a broken frame.
- */
+
 export function embedUrl(url) {
   if (!url) return '';
   try {
     const u = new URL(url);
     const host = u.hostname.replace(/^www\./, '');
     if (host === 'youtu.be' || host.endsWith('youtube.com')) {
-      const id = host === 'youtu.be' ? u.pathname.slice(1) : u.searchParams.get('v') || u.pathname.split('/').filter(Boolean).pop();
+      const id =
+        host === 'youtu.be'
+          ? u.pathname.slice(1)
+          : u.searchParams.get('v') || u.pathname.split('/').filter(Boolean).pop();
       return /^[\w-]{6,20}$/.test(id ?? '') ? `https://www.youtube-nocookie.com/embed/${id}` : '';
+    }
+    if (host === 'vimeo.com' || host === 'player.vimeo.com') {
+      const id = u.pathname.split('/').filter(Boolean).pop();
+      return id && /^\d{6,16}$/.test(id) ? `https://player.vimeo.com/video/${id}` : '';
     }
     if (host.endsWith('tiktok.com')) {
       const id = u.pathname.split('/').filter(Boolean).pop();
@@ -264,10 +373,12 @@ export function embedUrl(url) {
     }
     if (host.endsWith('instagram.com')) {
       const bit = u.pathname.split('/').filter(Boolean);
-      if (bit[0] === 'reel' || bit[0] === 'p') return `https://www.instagram.com/${bit[0]}/${bit[1]}/embed/`;
+      if ((bit[0] === 'reel' || bit[0] === 'p') && bit[1]) {
+        return `https://www.instagram.com/${bit[0]}/${bit[1]}/embed/`;
+      }
     }
   } catch {
-    /* not a URL, so nothing to embed */
+    /* not a URL */
   }
   return '';
 }

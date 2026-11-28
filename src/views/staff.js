@@ -1,23 +1,13 @@
 /**
- * /staff — kitchen tickets. PIN sign-in, live board, chime + fresh drop
- * animation on new orders, and the two locked transitions explained in place.
- *
- * The board never shows revenue, products, coupons or other staff.
+ * /staff — kitchen, packing, and dispatch tickets, plus owner login/shell.
  */
 import { state, ksh, clock, plural, since } from '../store.js';
-import { esc, icon, btn, field, val, toast } from '../ui.js';
+import { esc, btn, field, val, toast } from '../ui.js';
 
 let pollTimer = null;
-/** The visibilitychange handler startKitchenPolling installs, if any. */
 let resumeHandler = null;
 let boardSince = 0;
 
-/**
- * Stops the board poll and detaches its listener. The previous version added a
- * fresh anonymous `visibilitychange` handler on every call and never removed
- * one, so signing in and out of the kitchen a few times left a stack of
- * handlers all re-arming polls for a board nobody was watching.
- */
 export function stopKitchenPolling() {
   if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
@@ -55,24 +45,23 @@ export function kitchenLoginView(roster = [], error = '') {
       <form class="panel stack signin" data-form="staff" novalidate>
         <h1 style="font-size:44px">Kitchen sign in</h1>
         <p class="muted">Each worker gets a 4-digit PIN from the owner.</p>
-        ${
-          error
-            ? `<p class="err-block" role="alert">${esc(error)}</p>`
-            : ''
-        }
+        ${error ? `<p class="err-block" role="alert">${esc(error)}</p>` : ''}
         ${field('s-who', 'Your name', {
-          options: roster.length ? roster.map(s => [s.id, `${s.name}, ${s.role}`]) : [['', 'Ask the owner for a login']]
+          options: roster.length
+            ? roster.map((s) => [s.id, `${s.name}, ${s.role}`])
+            : [['', 'Ask the owner to add a worker login in /admin/team']],
         })}
         ${field('s-pin', '4-digit PIN', {
           type: 'password',
-          attrs: 'inputmode="numeric" maxlength="4" autocomplete="off" pattern="[0-9]{4}"'
+          attrs: 'inputmode="numeric" maxlength="4" autocomplete="off" pattern="[0-9]{4}"',
         })}
-        <button class="btn go wide">Open the kitchen</button>
+        <button class="btn go wide" ${roster.length ? '' : 'disabled'}>Open the kitchen</button>
         ${
-          state.boot?.demoMode
+          state.boot?.demoMode && roster.some((s) => s.demoPin)
             ? `<p class="muted small">Demo PINs: ${roster
-                .map(s => `${esc(s.name)} <b>${esc(s.demoPin ?? '')}</b>`)
-                .join(', ') || 'Cook A 1111, Packer B 2222, Dispatch C 3333'}</p>`
+                .filter((s) => s.demoPin)
+                .map((s) => `${esc(s.name)} <b>${esc(s.demoPin)}</b>`)
+                .join(', ')}</p>`
             : '<p class="muted small">Lost your PIN? Ask the owner to reset it.</p>'
         }
         <a class="link" href="/">Back to the shop</a>
@@ -88,13 +77,14 @@ const COLUMNS = [
   ['New', [0]],
   ['Cooking', [1]],
   ['Ready', [2, 3]],
-  ['Out for delivery', [4]]
+  ['Out for delivery', [4]],
 ];
 
 export function kitchenBoardView(board) {
   const who = board.staff;
   const orders = board.orders ?? [];
   const delivered = board.delivered ?? [];
+  const deliveredCount = board.deliveredTodayCount ?? delivered.length;
   const sound = soundEnabled();
 
   return `<div class="dark-room">
@@ -115,19 +105,27 @@ export function kitchenBoardView(board) {
 
       <div class="board">
         ${COLUMNS.map(([title, statuses]) => {
-          const list = orders.filter(o => statuses.includes(o.status));
+          const list = orders.filter((o) => statuses.includes(o.status));
           return `<section class="col" data-empty="${list.length === 0}">
             <h2>${title}<span class="num">${list.length}</span></h2>
-            ${list.map(ticketCard).join('') || '<p class="muted">No tickets here.</p>'}
+            ${list.map((o) => ticketCard(o, who)).join('') || '<p class="muted">No tickets here.</p>'}
           </section>`;
         }).join('')}
       </div>
 
       <details style="margin-top:26px">
-        <summary class="muted" style="cursor:pointer;padding-block:10px">Last ${plural(delivered.length, 'delivered order')} today</summary>
+        <summary class="muted" style="cursor:pointer;padding-block:10px">${plural(deliveredCount, 'delivered order')} today${
+          deliveredCount > delivered.length ? ` (showing latest ${delivered.length})` : ''
+        }</summary>
         <div class="grid2" style="margin-top:14px">
-          ${delivered.map(o => `<div class="panel"><b>${esc(o.id)}</b> · ${ksh(o.total)}<br>
-            <span class="muted small">${esc(o.customer.name)} · ${esc(o.customer.area)} · ${clock(o.createdAt)}</span></div>`).join('') || '<p class="muted">Nothing delivered yet today.</p>'}
+          ${
+            delivered
+              .map(
+                (o) => `<div class="panel"><b>${esc(o.id)}</b> · ${ksh(o.total)}<br>
+            <span class="muted small">${esc(o.customer.name)} · ${esc(o.customer.area)} · ${clock(o.createdAt)}</span></div>`,
+              )
+              .join('') || '<p class="muted">Nothing delivered yet today.</p>'
+          }
         </div>
       </details>
 
@@ -140,39 +138,63 @@ export function kitchenBoardView(board) {
   </div>`;
 }
 
-function ticketCard(o) {
+function ticketCard(o, who) {
   const paid = o.paid;
   const s = o.status;
   const fresh = state.fresh?.has(o.id);
+  const canMove = o.allowedNext === s + 1;
 
   let act = '';
-  if (s === 0) act = btn('kitchen-advance', 'Start preparing', 'go sm', `${o.id}|1`);
-  if (s === 1) act = btn('kitchen-advance', 'Mark ready and request M-Pesa', 'go sm', `${o.id}|2`);
+  if (s === 0) {
+    act = canMove
+      ? btn('kitchen-advance', 'Start preparing', 'go sm', `${o.id}|1`)
+      : '<small class="muted">Waiting for kitchen/packing to start.</small>';
+  }
+  if (s === 1) {
+    act = canMove
+      ? btn('kitchen-advance', 'Mark ready and request M-Pesa', 'go sm', `${o.id}|2`)
+      : '<small class="muted">Kitchen/packing is preparing this pack.</small>';
+  }
 
   if (s === 2) {
     act = `${btn('kitchen-advance', 'Hand to rider', 'go sm', `${o.id}|4`, 'disabled')}
       <small>Locked until M-Pesa confirms the payment.</small>
       ${
-        boardOfflineAllowed()
-          ? `<form class="stack" data-form="offline" data-id="${esc(o.id)}" novalidate>
-               ${field(`r-${o.id}`, 'Offline M-Pesa receipt code', { hint: 'e.g. SFK4X9QW12', attrs: 'autocapitalize="characters" maxlength="40"' })}
-               <button class="btn line sm">Record offline payment</button>
+        o.claimedReceipt
+          ? `<small style="color:var(--accent);font-weight:700">Customer submitted code: ${esc(o.claimedReceipt)}</small>`
+          : ''
+      }
+      ${
+        boardOfflineAllowed() && who?.role !== 'Dispatch'
+          ? `<form class="stack" data-form="offline" data-id="${esc(o.id)}" novalidate style="align-items:stretch">
+               ${field(`r-${o.id}`, 'Verify M-Pesa receipt code', {
+                 value: o.claimedReceipt ?? '',
+                 hint: 'e.g. SFK4X9QW12',
+                 attrs: 'autocapitalize="characters" maxlength="40"',
+               })}
+               <button class="btn line sm">Record verified payment</button>
              </form>`
           : ''
       }`;
   }
 
   if (s === 3) {
-    act = `<form class="stack" data-form="rider" data-id="${esc(o.id)}" novalidate>
-        ${field(`rn-${o.id}`, 'Rider name')}
-        ${field(`rp-${o.id}`, 'Rider phone', { type: 'tel', hint: '07XX XXX XXX', attrs: 'inputmode="tel"' })}
-        <button class="btn go sm wide">Hand to rider</button>
-      </form>`;
+    act = canMove
+      ? `<form class="stack" data-form="rider" data-id="${esc(o.id)}" novalidate style="align-items:stretch">
+          ${field(`rn-${o.id}`, 'Rider name')}
+          ${field(`rp-${o.id}`, 'Rider phone', { type: 'tel', hint: '07XX XXX XXX', attrs: 'inputmode="tel"' })}
+          <button class="btn go sm wide">Hand to rider</button>
+        </form>`
+      : '<small class="muted">Paid — waiting for dispatch to assign a rider.</small>';
   }
 
   if (s === 4) {
     act = `<p>Rider ${esc(o.rider?.name ?? '')}, ${esc(o.rider?.phone ?? '')}</p>
-      ${btn('kitchen-advance', 'Mark delivered', 'go sm', `${o.id}|5`)}`;
+      ${
+        canMove
+          ? btn('kitchen-advance', 'Mark delivered', 'go sm', `${o.id}|5`)
+          : '<small class="muted">Out with rider — dispatch marks delivered.</small>'
+      }`;
   }
 
   return `<article class="ticket ${fresh ? 'fresh' : ''}" data-order="${esc(o.id)}">
@@ -182,8 +204,8 @@ function ticketCard(o) {
     </div>
     <ul>${o.items
       .map(
-        i =>
-          `<li>${i.qty} × ${esc(i.name)}, 800 g${i.note ? `<span class="note">${esc(i.note)}</span>` : ''}</li>`
+        (i) =>
+          `<li>${i.qty} × ${esc(i.name)}, 800 g${i.note ? `<span class="note">${esc(i.note)}</span>` : ''}</li>`,
       )
       .join('')}</ul>
     <address>
@@ -200,19 +222,14 @@ function ticketCard(o) {
 
 const POLL_MS = 4000;
 const POLL_MAX_MS = 60000;
-/** Consecutive failed polls, used to back off instead of hammering. */
 let boardFailures = 0;
-const boardPollMs = () => POLL_MS;
 
 let latestBoard = null;
-export const rememberBoard = board => {
+export const rememberBoard = (board) => {
   latestBoard = board;
 };
 const boardOfflineAllowed = () => latestBoard?.offlinePayments === true;
 
-/* -------------------------------------------------------------------------- */
-/* Polling — 4s, pausing while the tab is hidden                              */
-/* -------------------------------------------------------------------------- */
 export function startKitchenPolling(fetchBoard, onBoard, onError) {
   stopKitchenPolling();
   boardFailures = 0;
@@ -222,7 +239,7 @@ export function startKitchenPolling(fetchBoard, onBoard, onError) {
       pollTimer = setTimeout(tick, 4000);
       return;
     }
-    let delay = boardPollMs();
+    let delay = POLL_MS;
     try {
       const board = await fetchBoard(boardSince);
       if (board?.serverTime) boardSince = board.serverTime;
@@ -234,11 +251,6 @@ export function startKitchenPolling(fetchBoard, onBoard, onError) {
         stopKitchenPolling();
         return;
       }
-      /*
-       * A kitchen display sits on all day, so a flaky connection must not turn
-       * into a request every four seconds for hours. Back off on consecutive
-       * failures, reset on the first success.
-       */
       boardFailures += 1;
       delay = Math.min(POLL_MS * 2 ** boardFailures, POLL_MAX_MS);
     }
@@ -261,27 +273,52 @@ export function resetKitchenClock() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Owner control centre                                                      */
+/* Owner control centre                                                       */
 /* -------------------------------------------------------------------------- */
 export const OWNER_TABS = [
   ['today', 'Today'],
   ['orders', 'Orders'],
-  ['menu', 'Menu and stock'],
-  ['delivery', 'Delivery and coupons'],
+  ['menu', 'Menu & stock'],
+  ['delivery', 'Delivery & coupons'],
   ['team', 'Staff'],
   ['campaign', 'Campaign'],
   ['reviews', 'Reviews'],
   ['marketing', 'Marketing'],
-  ['settings', 'Settings']
+  ['leads', 'Leads'],
+  ['audit', 'Audit log'],
+  ['settings', 'Settings'],
 ];
 
 export function ownerLoginView(error = '') {
+  if (state.ownerConfigured === false) {
+    return `<div class="wrap page">
+      <form class="panel stack signin" data-form="ownersetup" novalidate style="align-items:stretch">
+        <h1 style="font-size:40px">Set owner PIN</h1>
+        <p class="muted">First-time setup: create the owner PIN for this shop. It is stored as a salted SHA-256 hash in D1 and can be rotated any time from Settings.</p>
+        ${error ? `<p class="err-block" role="alert">${esc(error)}</p>` : ''}
+        ${field('os-pin', 'Create owner PIN (4–32 characters)', {
+          type: 'password',
+          attrs: 'maxlength="32" autocomplete="new-password"',
+        })}
+        ${field('os-pin2', 'Confirm owner PIN', {
+          type: 'password',
+          attrs: 'maxlength="32" autocomplete="new-password"',
+        })}
+        <button class="btn go wide">Save PIN &amp; open control centre</button>
+        <a class="link" href="/">Back to the shop</a>
+      </form>
+    </div>`;
+  }
+
   return `<div class="wrap page">
-    <form class="panel stack signin" data-form="owner" novalidate>
+    <form class="panel stack signin" data-form="owner" novalidate style="align-items:stretch">
       <h1 style="font-size:44px">Owner sign in</h1>
       <p class="muted">The control centre is locked to the owner’s PIN.</p>
       ${error ? `<p class="err-block" role="alert">${esc(error)}</p>` : ''}
-      ${field('o-pin', 'Owner PIN', { type: 'password', attrs: 'inputmode="numeric" maxlength="12" autocomplete="off"' })}
+      ${field('o-pin', 'Owner PIN', {
+        type: 'password',
+        attrs: 'maxlength="32" autocomplete="current-password"',
+      })}
       <button class="btn go wide">Open the control centre</button>
       ${state.boot?.demoMode ? '<p class="muted small">Demo PIN: <b>2540</b> (only works while DEMO_MODE is on).</p>' : ''}
       <a class="link" href="/">Back to the shop</a>
@@ -289,13 +326,13 @@ export function ownerLoginView(error = '') {
   </div>`;
 }
 
-export function ownerShell(tab, body, data = {}) {
+export function ownerShell(tab, body) {
   return `<div class="wrap page">
     <header>
       <div class="row between">
         <div>
           <h1 style="font-size:48px">Control centre</h1>
-          <p class="muted">${state.boot?.demoMode ? 'Pitch preview — changes are live but use example data.' : 'Live shop settings.'}</p>
+          <p class="muted">${state.boot?.demoMode ? 'Pitch preview — changes are live on the demo database.' : 'Live shop operations & settings.'}</p>
         </div>
         <div class="row">
           ${btn('owner-refresh', 'Refresh', 'line sm')}

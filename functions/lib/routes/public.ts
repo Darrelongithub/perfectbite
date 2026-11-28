@@ -38,7 +38,7 @@ async function shortHash(s: string): Promise<string> {
 /* POST /api/coupons/verify   — validates one code, never lists any           */
 /* -------------------------------------------------------------------------- */
 const verifyCoupon: Handler = async ({ request, env }) => {
-  assertSameOrigin(request);
+  assertSameOrigin(request, env);
   const ip = clientIp(request);
   await enforce(env, `coupon:${ip}`, LIMITS.coupon.limit, LIMITS.coupon.window, 'Too many code attempts.');
 
@@ -64,14 +64,23 @@ const verifyCoupon: Handler = async ({ request, env }) => {
 
   const { coupon, reason } = await resolveCoupon(env, body.code, subtotal);
   if (!coupon) return ok({ valid: false, error: reason ?? 'That code is not active.' });
-  return ok({ valid: true, code: coupon.code, pct: coupon.pct, discount: coupon.discount });
+  return ok({
+    valid: true,
+    code: coupon.code,
+    kind: coupon.kind,
+    pct: coupon.pct,
+    amount: coupon.amount,
+    minSpend: coupon.minSpend,
+    expiresAt: coupon.expiresAt,
+    discount: coupon.discount
+  });
 };
 
 /* -------------------------------------------------------------------------- */
 /* POST /api/orders  — server-side pricing + unguessable tracking token        */
 /* -------------------------------------------------------------------------- */
 const create: Handler = async ({ request, env }) => {
-  assertSameOrigin(request);
+  assertSameOrigin(request, env);
   const ip = clientIp(request);
   await enforce(
     env,
@@ -238,33 +247,23 @@ const areas: Handler = async ({ env }) => {
 /* POST /api/leads  — "Notify me" phone capture                               */
 /* -------------------------------------------------------------------------- */
 const lead: Handler = async ({ request, env }) => {
-  assertSameOrigin(request);
+  assertSameOrigin(request, env);
   const ip = clientIp(request);
   await enforce(env, `lead:${ip}`, 10, 3600, 'Too many sign-ups from this connection.');
   const body = await readLead(request);
   const phone = normalizePhone(body.phone);
   if (!phone) throw badRequest('Enter a Kenyan number, like 07XX XXX XXX.', { lead: 'Enter a Kenyan number.' });
   const meat = String(body.meat ?? '').slice(0, 20);
-  /*
-   * ON CONFLICT so a returning visitor can change which meat they are waiting
-   * for. `changes` is 0 when the row already existed, which is what stops a
-   * repeat submission from inflating the lead count the owner sees.
-   */
-  const written = await env.DB.prepare(
+  const existing = await env.DB.prepare('SELECT 1 FROM leads WHERE phone = ?').bind(phone).first();
+  await env.DB.prepare(
     `INSERT INTO leads (phone, meat, created_at, source) VALUES (?, ?, ?, 'storefront')
      ON CONFLICT(phone) DO UPDATE SET meat = excluded.meat`
   )
     .bind(phone, meat, Date.now())
     .run();
-  const isNew = (written.meta?.changes ?? 0) > 0;
+  const isNew = existing === null;
   await audit(env, { type: 'customer', name: 'Customer' }, 'lead.captured', phone.slice(-4), meat, ip);
 
-  /*
-   * The storefront posts this form with JavaScript, but the same form is in the
-   * server-rendered HTML, so it must also work on a plain browser submit. A
-   * 303 to the landing page keeps the visitor where they were instead of
-   * showing them raw JSON, and the page greets them by name.
-   */
   if (!wantsJson(request)) {
     const name = encodeURIComponent(String(body.meat ?? '').slice(0, 20));
     return new Response(null, {
@@ -275,12 +274,6 @@ const lead: Handler = async ({ request, env }) => {
   return ok({ message: 'You’re on the list. We’ll message you at launch.', isNew }, { cacheSeconds: 0 });
 };
 
-/**
- * The same endpoint serves two callers. The bundle sends JSON; the form in the
- * server-rendered HTML posts urlencoded fields, which is all a browser needs to
- * work with JavaScript switched off — a phone number captured is a customer
- * kept, and this page is where cold traffic lands.
- */
 async function readLead(request: Request): Promise<{ phone?: string; meat?: string }> {
   const type = request.headers.get('content-type') ?? '';
   if (type.includes('application/json')) return readJson<{ phone?: string; meat?: string }>(request);
@@ -288,11 +281,6 @@ async function readLead(request: Request): Promise<{ phone?: string; meat?: stri
   return { phone: String(form?.get('phone') ?? ''), meat: String(form?.get('meat') ?? '') };
 }
 
-/**
- * A browser form submit sends a urlencoded body and `Accept: text/html`; a
- * fetch from the bundle sends JSON. Rendering the response for each caller is
- * what makes the form degrade gracefully with JavaScript off.
- */
 function wantsJson(request: Request): boolean {
   if (/application\/json/i.test(request.headers.get('content-type') ?? '')) return true;
   return /application\/json/i.test(request.headers.get('accept') ?? '');
@@ -303,8 +291,10 @@ function wantsJson(request: Request): boolean {
 /* -------------------------------------------------------------------------- */
 const demoReset: Handler = async ({ env, request }) => {
   if (!isDemo(env)) throw notFound();
-  assertSameOrigin(request);
+  assertSameOrigin(request, env);
+  const now = Date.now();
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM reviews'),
     env.DB.prepare('DELETE FROM order_items'),
     env.DB.prepare('DELETE FROM orders'),
     env.DB.prepare('DELETE FROM leads'),
@@ -312,8 +302,64 @@ const demoReset: Handler = async ({ env, request }) => {
     env.DB.prepare('DELETE FROM rate_limits'),
     env.DB.prepare("UPDATE counters SET value = 1043 WHERE name = 'order_seq'"),
     env.DB.prepare("UPDATE settings SET value = 'standard' WHERE key = 'campaign'"),
+    env.DB.prepare("UPDATE settings SET value = '' WHERE key = 'campaign_headline'"),
     env.DB.prepare("UPDATE settings SET value = '0' WHERE key = 'offline'"),
-    env.DB.prepare('UPDATE coupons SET uses = 0')
+    env.DB.prepare('UPDATE coupons SET uses = 0'),
+    env.DB.prepare(
+      `INSERT INTO orders
+        (id, seq, status, customer_name, customer_phone, county, constituency, area, street, landmark, rider_note,
+         subtotal, discount, fee, total, coupon_code, receipt, payment_method, paid_at, tracking_token, prompts_sent,
+         rider_name, rider_phone, utm_source, created_at, updated_at, ready_at, dispatched_at, delivered_at)
+       VALUES
+        ('PB-1038', 1038, 5, 'Example Customer 38', '0700000038', 'Nairobi', '', 'Kilimani',
+         'Example Gardens', 'Opposite the bakery', '', 1100, 0, 250, 1350, NULL,
+         'DEMOSEED1038', 'demo', ?, 'demo-token-1038', 1, 'Example Rider', '0700000099', 'whatsapp_share',
+         ?, ?, ?, ?, ?),
+        ('PB-1039', 1039, 5, 'Example Customer 39', '0700000039', 'Nairobi', '', 'South B',
+         'Example Apartments', 'Next to the shopping centre', '', 2400, 0, 200, 2600, NULL,
+         'DEMOSEED1039', 'demo', ?, 'demo-token-1039', 1, 'Example Rider', '0700000099', 'whatsapp_share',
+         ?, ?, ?, ?, ?),
+        ('PB-1041', 1041, 1, 'Example Customer 41', '0700000041', 'Nairobi', '', 'Kilimani',
+         'Example Apartments', 'Behind the pharmacy', '', 1100, 0, 250, 1350, NULL,
+         NULL, NULL, NULL, 'demo-token-1041', 0, '', '', 'ig_bio',
+         ?, ?, NULL, NULL, NULL),
+        ('PB-1042', 1042, 2, 'Example Customer 42', '0700000042', 'Nairobi', '', 'Kilimani',
+         'Example Apartments', 'Opposite the petrol station', '', 2300, 0, 250, 2550, NULL,
+         NULL, NULL, NULL, 'demo-token-1042', 1, '', '', 'tiktok',
+         ?, ?, ?, NULL, NULL)`,
+    ).bind(
+      now - 4 * 3600_000,
+      now - 5 * 3600_000,
+      now - 3 * 3600_000,
+      now - 4 * 3600_000,
+      now - 3 * 3600_000,
+      now - 3 * 3600_000,
+      now - 80 * 60_000,
+      now - 96 * 60_000,
+      now - 60 * 60_000,
+      now - 85 * 60_000,
+      now - 70 * 60_000,
+      now - 60 * 60_000,
+      now - 22 * 60_000,
+      now - 8 * 60_000,
+      now - 34 * 60_000,
+      now - 6 * 60_000,
+      now - 6 * 60_000,
+    ),
+    env.DB.prepare(
+      `INSERT INTO order_items (order_id, product_id, name, price, qty, note) VALUES
+        ('PB-1038', 'classic', 'Classic Pork Sausage', 1100, 1, ''),
+        ('PB-1039', 'cheese', 'Cheese Pork Sausage', 1200, 2, ''),
+        ('PB-1041', 'classic', 'Classic Pork Sausage', 1100, 1, ''),
+        ('PB-1042', 'cheese', 'Cheese Pork Sausage', 1200, 1, 'Pack in two halves'),
+        ('PB-1042', 'chilli', 'Chilli Honey Pork Sausage', 1100, 1, '')`,
+    ),
+    env.DB.prepare(
+      `INSERT INTO reviews (order_id, product_id, name, rating, body, approved, created_at, approved_at)
+       VALUES ('PB-1038', '', 'Kevin O.', 5,
+         'Ordered at 11, delivered by 2. You can taste the meat, not breadcrumbs. Paying after it is packed is what made me try it.',
+         1, ?, ?)`,
+    ).bind(now - 55 * 60_000, now - 50 * 60_000),
   ]);
   return ok({ message: 'Demo data reset. Orders and settings are back to the starting examples.' });
 };

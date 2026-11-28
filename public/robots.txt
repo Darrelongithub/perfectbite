@@ -1,5 +1,9 @@
 User-agent: *
 Allow: /
-Disallow: /admin
 Disallow: /staff
+Disallow: /admin
+Disallow: /track/
+Disallow: /checkout
 Disallow: /api/
+
+Sitemap: /sitemap.xml

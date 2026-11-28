@@ -20,6 +20,7 @@ const devVarsPath = join(root, '.dev.vars');
 const hadDevVars = existsSync(devVarsPath);
 const originalDevVars = hadDevVars ? readFileSync(devVarsPath) : null;
 const testSecrets = {
+  ENVIRONMENT: 'demo',
   DEMO_MODE: 'true',
   SESSION_SECRET: 'perfectbite-test-session-secret-only',
   OWNER_PIN_HASH: '',
@@ -120,6 +121,7 @@ const suites = [
   { name: 'api (contract, security, money)', file: 'tests/api.test.mjs' },
   { name: 'seo (rendering, feeds, attribution)', file: 'tests/seo.test.mjs' },
   { name: 'ui (rendered DOM, every route)', file: 'tests/ui-render.test.mjs' },
+  { name: 'production readiness (CSP, analytics, coupons, lifecycle)', file: 'tests/production-readiness.test.mjs' },
   // Last: it deliberately exhausts rate limits, toggles settings and stock,
   // rotates PINs and writes hostile rows, which would break a later suite.
   { name: 'audit (attack surface, regressions)', file: 'tests/audit.test.mjs' }
@@ -127,7 +129,7 @@ const suites = [
 
 let failed = 0;
 for (const suite of suites) {
-  const reset = run(process.execPath, [join(root, 'tools', 'db-local.mjs'), '--reset'], { stdio: 'pipe' });
+  const reset = run(process.execPath, [join(root, 'tools', 'db-local.mjs'), '--reset', '--demo'], { stdio: 'pipe' });
   if (reset.status !== 0) {
     console.error(String(reset.stderr));
     stop();

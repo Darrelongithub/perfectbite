@@ -35,34 +35,61 @@ function write(key, value, area = 'localStorage') {
 export const state = {
   ready: false,
   boot: null,
-  /** { products, meats, meatOrder, areas, settings, campaign, demoMode, paystackLive } */
-  hero: 2,
+  hero: 0,
   qty: 1,
-  who: null,
-  heat: null,
-  coupon: { code: '', pct: 0, discount: 0 },
+  orderQty: {},
+  who: 2,
+  heat: 'classic',
+  coupon: { code: '', kind: 'pct', pct: 0, amount: 0, minSpend: 0, discount: 0 },
   drafts: {},
   errors: {},
-  /** tracking tokens this browser earned: { 'PB-1042': 'token…' } */
+  /** tracking tokens this browser earned: { 'PB-1001': { token, phone, at } } */
   access: read(KEY.access, {}),
   staff: null,
   owner: false,
+  ownerConfigured: true,
   sound: false,
   fresh: new Set(),
   /** the order this browser just placed, so /track can open without a lookup */
   lastOrder: null,
+  /** active Paystack OTP reference if M-Pesa returned send_otp */
+  payOtpRef: null,
   /** star rating currently chosen on the tracker's review form */
   rating: 0,
-  /** order ids this browser has already reviewed: { 'PB-1042': true } */
+  /** order ids this browser has already reviewed */
   reviewed: {},
+  /** admin view filters */
+  adminFilter: {
+    ordersStatus: '',
+    ordersQ: '',
+    ordersSort: 'newest',
+    ordersPage: 1,
+    leadsMeat: '',
+    leadsQ: '',
+    auditQ: '',
+    auditPage: 1,
+    tractionDays: 30,
+    areaQ: ''
+  },
   offline: typeof navigator !== 'undefined' ? !navigator.onLine : false
 };
+
+export function computeCouponDiscount(coupon, subtotal) {
+  if (!coupon?.code || subtotal <= 0) return 0;
+  if ((coupon.minSpend ?? 0) > 0 && subtotal < coupon.minSpend) return 0;
+  const maxDiscount = Math.floor(subtotal * 0.9);
+  const raw =
+    coupon.kind === 'fixed'
+      ? Math.max(0, Number(coupon.amount ?? 0))
+      : Math.floor((subtotal * Number(coupon.pct ?? 0)) / 100);
+  return Math.min(raw, maxDiscount);
+}
 
 /* -------------------------------------------------------------------------- */
 /* Bag                                                                        */
 /* -------------------------------------------------------------------------- */
 export const bag = {
-  lines: read(KEY.bag, [{ id: 'cheese', qty: 1, note: '' }]),
+  lines: read(KEY.bag, []),
 
   save() {
     write(KEY.bag, this.lines);

@@ -3,24 +3,26 @@
 export interface Env {
   /** D1 binding (wrangler.toml → [[d1_databases]] binding = "DB") */
   DB: D1Database;
-  /** "true" for the pitch preview. Anything else is treated as production. */
+  /** Pages static asset binding */
+  ASSETS?: { fetch(request: Request): Promise<Response> };
+  /** Deployment environment: "development" | "demo" | "preview" | "production" */
+  ENVIRONMENT?: string;
+  /** Explicit opt-in pitch/demo flag ("true" only in [env.demo]; ignored when ENVIRONMENT="production"). */
   DEMO_MODE?: string;
-  /** HMAC key for session cookies. Required in production. */
+  /** Non-production sandbox iframe preview flag (never active when ENVIRONMENT="production"). */
+  PREVIEW_FRAME_ALLOW?: string;
+  /** HMAC key for session cookies (required in all non-demo environments, >= 16 chars). */
   SESSION_SECRET?: string;
-  /** Owner credential: "<salt>:<sha256hex>", "sha256:<hex>" or bare hex. */
+  /** Optional owner credential: "<salt>:<sha256hex>", "sha256:<hex>" or bare hex. */
   OWNER_PIN_HASH?: string;
-  /** Plain owner PIN — only honoured when DEMO_MODE === "true". */
-  OWNER_PIN?: string;
-  /** Paystack secret key. Absent → STK is not live. */
+  /** Paystack secret key. Absent → automated M-Pesa STK is not live. */
   PAYSTACK_SECRET_KEY?: string;
+  PAYSTACK_PUBLIC_KEY?: string;
   SITE_NAME?: string;
-  /**
-   * Absolute origin used for canonical URLs, Open Graph images and the Merchant
-   * feed. Falls back to the request origin, which is right in dev and wrong on
-   * pages.dev, so production should set it.
-   */
+  /** Canonical origin used for canonical URLs, Open Graph images and Merchant feed. */
   SITE_URL?: string;
-  /** IndexNow key. When set, menu/campaign saves ping the search indexes. */
+  SITE_ORIGIN?: string;
+  /** IndexNow key. When set, menu/campaign/review saves ping search indexes. */
   INDEXNOW_KEY?: string;
 }
 
@@ -33,15 +35,20 @@ export interface SessionPayload {
   name?: string;
   role?: Role;
   /**
-   * Fingerprint of the credential the session was issued against: the staff
-   * row's `pin_hash`. Pausing a staff member, rotating their PIN or having
-   * them changed by the owner must end *existing* sessions, not merely block
-   * the next login — a signed cookie with an 8-hour life otherwise outlives
-   * the person's right to use it. Absent on old cookies, which then fail closed.
+   * Fingerprint of the credential + session_epoch the session was issued against.
+   * Rotating PINs, pausing, or revoking immediately invalidates existing cookies.
    */
   fp?: string;
   /** unix seconds */
   exp: number;
+}
+
+export interface OwnerCredentialRow {
+  id: number;
+  pin_hash: string;
+  pin_salt: string;
+  session_epoch: number;
+  updated_at: number;
 }
 
 export interface ProductRow {
@@ -55,6 +62,8 @@ export interface ProductRow {
   stock: number;
   tone: string;
   position: number;
+  media_id?: string | null;
+  created_at?: number;
   updated_at: number;
 }
 
@@ -81,6 +90,20 @@ export interface AreaRow {
   active: number;
 }
 
+export interface CouponRow {
+  id: number;
+  code: string;
+  kind: 'pct' | 'fixed';
+  pct: number;
+  amount: number;
+  min_spend: number;
+  expires_at: number | null;
+  active: number;
+  max_uses: number | null;
+  uses: number;
+  created_at: number;
+}
+
 export interface OrderRow {
   id: string;
   seq: number;
@@ -99,18 +122,31 @@ export interface OrderRow {
   total: number;
   coupon_code: string | null;
   receipt: string | null;
+  claimed_receipt?: string | null;
   payment_method: string | null;
   payment_ref: string | null;
   paid_at: number | null;
   tracking_token: string;
+  request_key?: string | null;
   prompts_sent: number;
   rider_name: string;
   rider_phone: string;
+  utm_source?: string | null;
+  utm_medium?: string | null;
+  utm_campaign?: string | null;
+  referrer?: string | null;
   created_at: number;
   updated_at: number;
   ready_at: number | null;
   dispatched_at: number | null;
   delivered_at: number | null;
+  cancelled_at?: number | null;
+  cancel_reason?: string;
+  refunded_at?: number | null;
+  refund_amount?: number;
+  refund_ref?: string;
+  refund_reason?: string;
+  support_note?: string;
 }
 
 export interface OrderItemRow {

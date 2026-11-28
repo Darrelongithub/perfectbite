@@ -19,7 +19,10 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const REF = join(root, 'reference', 'perfectbite-v2.html');
+const REF = [
+  join(root, 'docs', 'reference', 'perfectbite-single-file-prototype.html'),
+  join(root, 'reference', 'perfectbite-v2.html'),
+].find((p) => existsSync(p)) ?? join(root, 'docs', 'reference', 'perfectbite-single-file-prototype.html');
 const OUT_FONTS = join(root, 'public', 'fonts');
 const OUT_IMG = join(root, 'public', 'img');
 const sha = buf => createHash('sha256').update(buf).digest('hex');

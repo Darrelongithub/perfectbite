@@ -218,7 +218,12 @@ export async function renderProductPage(
     <div class="row">
       ${
         pub.available
-          ? `<button type="button" class="btn go" data-act="add" data-arg="${esc(product.id)}">Add to bag</button>`
+          ? `<div class="qty" role="group" aria-label="Quantity for ${esc(product.name)}">
+               <button type="button" data-act="prod-qty" data-arg="${esc(product.id)}|-1" aria-label="One less">−</button>
+               <output data-qty-for="${esc(product.id)}">1</output>
+               <button type="button" data-act="prod-qty" data-arg="${esc(product.id)}|1" aria-label="One more">+</button>
+             </div>
+             <button type="button" class="btn go" data-act="add-prod" data-arg="${esc(product.id)}">Add to bag</button>`
           : `<button type="button" class="btn" disabled>${pub.soldOut ? 'Sold out today' : 'Coming soon'}</button>`
       }
       <a class="btn line" href="/order">See all packs</a>

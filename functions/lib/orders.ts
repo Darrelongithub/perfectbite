@@ -253,9 +253,6 @@ export async function createOrder(
         'INSERT INTO order_items (order_id, product_id, name, price, qty, note) VALUES (?, ?, ?, ?, ?, ?)'
       ).bind(id, i.product_id, i.name, i.price, i.qty, i.note)
     ),
-    ...(coupon
-      ? [env.DB.prepare('UPDATE coupons SET uses = uses + 1 WHERE code = ?').bind(coupon.code)]
-      : []),
     env.DB.prepare('INSERT INTO audit_log (at, actor, action, subject, detail, ip) VALUES (?, ?, ?, ?, ?, ?)').bind(
       now,
       'customer',
@@ -266,7 +263,21 @@ export async function createOrder(
     )
   ];
 
-  await env.DB.batch(statements);
+  try {
+    await env.DB.batch(statements);
+  } catch (error) {
+    /*
+     * Coupon availability was read before checkout, so another request may
+     * consume the final use before this order reaches D1. The INSERT trigger
+     * reserves a use atomically with order creation. If that conditional
+     * reservation loses, retry this otherwise-valid order at full price rather
+     * than returning a 500 or exceeding max_uses.
+     */
+    if (coupon && String(error).toLowerCase().includes('coupon exhausted')) {
+      return createOrder(env, input, priced, null, ip, requestKey);
+    }
+    throw error;
+  }
   return { id, trackingToken, total, subtotal: priced.subtotal, discount, fee, status: 0 };
 }
 

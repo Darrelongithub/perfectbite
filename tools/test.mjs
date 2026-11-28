@@ -11,10 +11,27 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const devVarsPath = join(root, '.dev.vars');
+const hadDevVars = existsSync(devVarsPath);
+const originalDevVars = hadDevVars ? readFileSync(devVarsPath) : null;
+const testSecrets = {
+  DEMO_MODE: 'true',
+  SESSION_SECRET: 'perfectbite-test-session-secret-only',
+  OWNER_PIN_HASH: '',
+  OWNER_PIN: '2540',
+  PAYSTACK_SECRET_KEY: 'sk_test_perfectbite_local_only'
+};
+writeFileSync(devVarsPath, Object.entries(testSecrets).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
+const restoreDevVars = () => {
+  if (hadDevVars && originalDevVars) writeFileSync(devVarsPath, originalDevVars, { mode: 0o600 });
+  else if (existsSync(devVarsPath)) unlinkSync(devVarsPath);
+};
+process.on('exit', restoreDevVars);
 
 const freePort = () =>
   new Promise(resolve => {
@@ -61,6 +78,7 @@ console.log(`▸ starting wrangler pages dev on ${port}`);
 const server = spawn('npx', ['wrangler', 'pages', 'dev', 'dist', '--port', String(port), '--ip', '127.0.0.1'], {
   cwd: root,
   stdio: ['ignore', 'pipe', 'pipe'],
+  env: { ...process.env, DEMO_MODE: 'true', SESSION_SECRET: testSecrets.SESSION_SECRET, PAYSTACK_SECRET_KEY: testSecrets.PAYSTACK_SECRET_KEY },
   detached: process.platform !== 'win32',
   shell: process.platform === 'win32'
 });
@@ -120,7 +138,7 @@ for (const suite of suites) {
 
   console.log(`\n▸ ${suite.name}`);
   const res = run(process.execPath, ['--test', '--test-force-exit', suite.file], {
-    env: { ...process.env, PB_BASE: base }
+    env: { ...process.env, PB_BASE: base, DEMO_MODE: 'true', PAYSTACK_SECRET_KEY_TEST: testSecrets.PAYSTACK_SECRET_KEY }
   });
   if (res.status !== 0) {
     failed++;

@@ -15,7 +15,7 @@
     "db:migrate:remote": "wrangler d1 migrations apply perfectbite --remote",
     "deploy": "npm run build && wrangler pages deploy",
     "dev:functions": "wrangler pages dev",
-    "test": "node tools/test.mjs",
+    "test": "node tools/test.mjs && node tools/test-production.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "extract:assets": "node tools/extract-assets.mjs",
     "test:api": "node --test --test-force-exit tests/api.test.mjs",
@@ -24,10 +24,10 @@
     "test:audit": "node --test --test-force-exit tests/audit.test.mjs"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20250109.0",
-    "esbuild": "^0.24.2",
+    "@cloudflare/workers-types": "^5.20261128.1",
+    "esbuild": "^0.28.2",
     "linkedom": "^0.18.15",
     "typescript": "^5.7.3",
-    "wrangler": "^3.99.0"
+    "wrangler": "^4.169.0"
   }
 }

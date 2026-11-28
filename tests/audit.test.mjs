@@ -239,17 +239,18 @@ describe('the server prices the order, and only the server', () => {
     assert.ok(res.data.order.total >= cheapest * 0.1, 'a 10% code cannot discount more than 90%');
   });
 
-  test('coupon use is counted, and max_uses is enforced', async () => {
+  test('coupon use is counted, and max_uses is enforced under concurrency', async () => {
     const owner = await ownerCookie();
     const code = 'AUDONCE' + Math.floor(Math.random() * 9000);
     const created = await call('POST', '/api/admin/coupons', { body: { code, pct: 10, maxUses: 1 }, headers: { cookie: owner } });
     assert.equal(created.status, 200, created.text);
 
-    const first = await call('POST', '/api/orders', { body: orderBody([{ id: 'classic', qty: 1 }], { coupon: code }) });
-    assert.equal(first.data.order.discount > 0, true, 'the first use must discount');
-
-    const second = await call('POST', '/api/orders', { body: orderBody([{ id: 'classic', qty: 1 }], { coupon: code }) });
-    assert.equal(second.data.order.discount, 0, 'an exhausted code must not discount again');
+    const attempts = await Promise.all(Array.from({ length: 10 }, () =>
+      call('POST', '/api/orders', { body: orderBody([{ id: 'classic', qty: 1 }], { coupon: code }) })
+    ));
+    assert.ok(attempts.every(res => res.status === 200), attempts.map(res => `${res.status}: ${res.text}`).join('\n'));
+    assert.equal(attempts.filter(res => res.data.order.discount > 0).length, 1, 'a max_uses=1 code discounts only one racing checkout');
+    assert.ok(attempts.every(res => res.data.order.total > 0), 'no coupon race may produce a free or negative order');
   });
 });
 
@@ -427,7 +428,7 @@ describe('a webhook is only believed when it is really Paystack', () => {
 
   test('an underpayment does not release the pack', async () => {
     const o = await readyOrder();
-    for (const amount of [1000, 1, order90(o)]) {
+    for (const amount of [1000, 1, order90(o), o.total * 100 - 1]) {
       const res = await postWebhook(chargeEvent(o, { amount }));
       assert.ok(res.status >= 400, `amount ${amount} for a ${o.total} order must be refused`);
     }

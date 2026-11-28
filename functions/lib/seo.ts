@@ -679,6 +679,12 @@ const minFee = (ctx: RenderContext): number => {
 };
 
 /** `/order` — the fast, zero-pitch grid for repeat buyers. */
+/**
+ * How many buyer questions /order prints under the grid, and therefore how many
+ * it may claim in FAQPage structured data. Shared with render.ts.
+ */
+export const ORDER_FAQ_COUNT = 4;
+
 export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promise<string> {
   return `<div class="wrap page" id="order">
   <header><h1>${esc(meta.h1)}</h1><p class="muted">${esc(meta.description)}</p></header>
@@ -732,7 +738,7 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
   <section class="section" aria-labelledby="order-faq-h">
     <h2 id="order-faq-h">Quick questions</h2>
     <div class="faq">${ctx.faq
-      .slice(0, 4)
+      .slice(0, ORDER_FAQ_COUNT)
       .map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`)
       .join('')}</div>
   </section>

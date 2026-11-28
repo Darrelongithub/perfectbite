@@ -32,6 +32,14 @@ export interface SessionPayload {
   id: string;
   name?: string;
   role?: Role;
+  /**
+   * Fingerprint of the credential the session was issued against: the staff
+   * row's `pin_hash`. Pausing a staff member, rotating their PIN or having
+   * them changed by the owner must end *existing* sessions, not merely block
+   * the next login — a signed cookie with an 8-hour life otherwise outlives
+   * the person's right to use it. Absent on old cookies, which then fail closed.
+   */
+  fp?: string;
   /** unix seconds */
   exp: number;
 }

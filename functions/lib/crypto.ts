@@ -121,8 +121,10 @@ function sessionSecret(env: Env): string {
   throw new ApiError(500, 'SESSION_SECRET is not configured.', 'misconfigured');
 }
 
-const b64url = (s: string): string =>
-  btoa(String.fromCharCode(...enc.encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64urlBytes = (bytes: Uint8Array): string =>
+  btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+const b64url = (s: string): string => b64urlBytes(enc.encode(s));
 
 const unb64url = (s: string): string => {
   const pad = s.replace(/-/g, '+').replace(/_/g, '/');
@@ -167,7 +169,7 @@ export function parseCookie(header: string, name: string): string | null {
   return null;
 }
 
-export function sessionCookie(name: 'staff' | 'owner', value: string, secure = true): string {
+export function sessionCookie(name: 'staff' | 'owner', value: string, secure = false): string {
   const cookieName = name === 'staff' ? COOKIE_STAFF : COOKIE_OWNER;
   const attrs = [
     `${cookieName}=${encodeURIComponent(value)}`,
@@ -176,11 +178,18 @@ export function sessionCookie(name: 'staff' | 'owner', value: string, secure = t
     'SameSite=Strict',
     `Max-Age=${SESSION_TTL}`
   ];
+  /*
+   * Default to *not* Secure, and let the caller opt in on https. The reverse
+   * looked safer but behaved worse: every local http test, including this
+   * repository's own suites, silently dropped a Secure cookie, so login
+   * "succeeded" and the very next request was anonymous. Production is always
+   * https, so the flag is always set there (see secureCookie() at each route).
+   */
   if (secure) attrs.push('Secure');
   return attrs.join('; ');
 }
 
-export function clearCookie(name: 'staff' | 'owner', secure = true): string {
+export function clearCookie(name: 'staff' | 'owner', secure = false): string {
   const cookieName = name === 'staff' ? COOKIE_STAFF : COOKIE_OWNER;
   const attrs = [`${cookieName}=`, 'Path=/', 'HttpOnly', 'SameSite=Strict', 'Max-Age=0'];
   if (secure) attrs.push('Secure');
@@ -193,13 +202,46 @@ export interface StaffSession {
   role: Role;
 }
 
+/**
+ * What a staff session is bound to: the PIN it was signed in with, plus
+ * `session_epoch`.
+ *
+ * The epoch is the load-bearing half. Pausing clears `active` and resuming sets
+ * it back, so binding to the account state would let the original cookie start
+ * working again the moment the pause was lifted. The epoch only moves forward
+ * on every change to the login, so an older session can never become valid a
+ * second time. Hashing keeps the value fixed-length and opaque in the cookie.
+ */
+export async function staffFingerprint(row: { pin_hash: string; session_epoch: number }): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${row.pin_hash}:${row.session_epoch}`)
+  );
+  return b64urlBytes(new Uint8Array(digest));
+}
+
 export async function requireStaff(env: Env, request: Request): Promise<StaffSession> {
   const s = await readSession(env, COOKIE_STAFF, request);
   if (!s || s.k !== 'staff' || !s.id) throw unauthorized('Sign in to the kitchen again.');
-  const row = await env.DB.prepare('SELECT id, name, role, active, revoked FROM staff WHERE id = ?')
+  const row = await env.DB.prepare(
+    'SELECT id, name, role, active, revoked, pin_hash, session_epoch FROM staff WHERE id = ?'
+  )
     .bind(s.id)
-    .first<{ id: string; name: string; role: Role; active: number; revoked: number }>();
+    .first<{ id: string; name: string; role: Role; active: number; revoked: number; pin_hash: string; session_epoch: number }>();
   if (!row || !row.active || row.revoked) throw unauthorized('That login is no longer active.');
+  /*
+   * The cookie must still describe the credential it was minted from. Pausing,
+   * revoking or re-PINing a staff member therefore ends their session at once
+   * instead of leaving it live for the rest of its 8 hours.
+   *
+   * The fingerprint covers the PIN and the session epoch, because the PIN alone
+   * is not enough: pausing a login and resuming it leaves the PIN untouched, so
+   * a hash-only check would let the old cookie start working again. The epoch
+   * only increments, so the original session stays dead for good. A cookie
+   * carrying no fingerprint was issued before this check existed, so it is
+   * treated as stale rather than trusted.
+   */
+  if (!s.fp || !safeEqual(s.fp, await staffFingerprint(row))) throw unauthorized('Sign in again. Your login changed.');
   return { staffId: row.id, name: row.name, role: row.role };
 }
 

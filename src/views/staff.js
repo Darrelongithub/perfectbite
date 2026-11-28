@@ -8,11 +8,23 @@ import { state, ksh, clock, plural, since } from '../store.js';
 import { esc, icon, btn, field, val, toast } from '../ui.js';
 
 let pollTimer = null;
+/** The visibilitychange handler startKitchenPolling installs, if any. */
+let resumeHandler = null;
 let boardSince = 0;
 
+/**
+ * Stops the board poll and detaches its listener. The previous version added a
+ * fresh anonymous `visibilitychange` handler on every call and never removed
+ * one, so signing in and out of the kitchen a few times left a stack of
+ * handlers all re-arming polls for a board nobody was watching.
+ */
 export function stopKitchenPolling() {
   if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
+  if (resumeHandler) {
+    document.removeEventListener('visibilitychange', resumeHandler);
+    resumeHandler = null;
+  }
 }
 
 const CHIME_KEY = 'pb254-kitchen-sound';
@@ -143,7 +155,7 @@ function ticketCard(o) {
       ${
         boardOfflineAllowed()
           ? `<form class="stack" data-form="offline" data-id="${esc(o.id)}" novalidate>
-               ${field(`r-${o.id}`, 'Offline M-Pesa receipt code', { hint: 'e.g. SFK4X9QW12', attrs: 'autocapitalize="characters"' })}
+               ${field(`r-${o.id}`, 'Offline M-Pesa receipt code', { hint: 'e.g. SFK4X9QW12', attrs: 'autocapitalize="characters" maxlength="40"' })}
                <button class="btn line sm">Record offline payment</button>
              </form>`
           : ''
@@ -186,6 +198,12 @@ function ticketCard(o) {
   </article>`;
 }
 
+const POLL_MS = 4000;
+const POLL_MAX_MS = 60000;
+/** Consecutive failed polls, used to back off instead of hammering. */
+let boardFailures = 0;
+const boardPollMs = () => POLL_MS;
+
 let latestBoard = null;
 export const rememberBoard = board => {
   latestBoard = board;
@@ -197,15 +215,18 @@ const boardOfflineAllowed = () => latestBoard?.offlinePayments === true;
 /* -------------------------------------------------------------------------- */
 export function startKitchenPolling(fetchBoard, onBoard, onError) {
   stopKitchenPolling();
+  boardFailures = 0;
 
   const tick = async () => {
     if (document.hidden) {
       pollTimer = setTimeout(tick, 4000);
       return;
     }
+    let delay = boardPollMs();
     try {
       const board = await fetchBoard(boardSince);
       if (board?.serverTime) boardSince = board.serverTime;
+      boardFailures = 0;
       onBoard(board);
     } catch (err) {
       onError?.(err);
@@ -213,18 +234,26 @@ export function startKitchenPolling(fetchBoard, onBoard, onError) {
         stopKitchenPolling();
         return;
       }
+      /*
+       * A kitchen display sits on all day, so a flaky connection must not turn
+       * into a request every four seconds for hours. Back off on consecutive
+       * failures, reset on the first success.
+       */
+      boardFailures += 1;
+      delay = Math.min(POLL_MS * 2 ** boardFailures, POLL_MAX_MS);
     }
-    pollTimer = setTimeout(tick, 4000);
+    pollTimer = setTimeout(tick, delay);
   };
 
   tick();
 
-  document.addEventListener('visibilitychange', () => {
+  resumeHandler = () => {
     if (!document.hidden && pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = setTimeout(tick, 150);
     }
-  });
+  };
+  document.addEventListener('visibilitychange', resumeHandler);
 }
 
 export function resetKitchenClock() {

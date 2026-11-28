@@ -8,7 +8,7 @@
 import { ok, readJson, badRequest, notFound, clientIp, assertSameOrigin } from '../http';
 import { group, type Handler } from '../route';
 import { advanceOrder, audit, loadOrder, markPaid, nextAction, ticketOrder, STATUS_LABELS } from '../orders';
-import { enforce, clear, LIMITS } from '../ratelimit';
+import { enforce, clear, hit, LIMITS } from '../ratelimit';
 import {
   COOKIE_OWNER,
   clearCookie,
@@ -58,7 +58,9 @@ const login: Handler = async ({ env, request }) => {
     await audit(env, { type: 'system', name: 'system' }, 'auth.owner.failed', '', '', ip);
     throw badRequest('Wrong PIN.', { 'o-pin': 'Wrong PIN.' });
   }
-  await clear(env, `owner-pin:${ip}`);
+  /* Only a clean device gets its budget back (see the staff login comment). */
+  const prior = await hit(env, `owner-pin:${ip}`, LIMITS.ownerPin.limit, LIMITS.ownerPin.window);
+  if (prior.ok && prior.remaining >= LIMITS.ownerPin.limit - 1) await clear(env, `owner-pin:${ip}`);
   const token = await issueSession(env, { k: 'owner', id: 'owner', name: 'Owner' });
   await audit(env, { type: 'owner', name: 'Owner' }, 'auth.owner.signin', '', '', ip);
   return ok(
@@ -478,21 +480,31 @@ const staffUpdate: Handler = async ({ env, request, params }) => {
   const id = String(params.id ?? '');
   const body = await readJson<{ active?: boolean; pin?: string; name?: string }>(request);
 
+  /*
+   * Every change to a login bumps `session_epoch`, which invalidates any
+   * session minted before it. Pausing is the case that matters: the row goes
+   * inactive, but without the epoch a resume would put it back exactly as it
+   * was and the old cookie would start working again.
+   */
   if (typeof body.active === 'boolean') {
-    await env.DB.prepare('UPDATE staff SET active = ? WHERE id = ?').bind(body.active ? 1 : 0, id).run();
+    await env.DB.prepare('UPDATE staff SET active = ?, session_epoch = session_epoch + 1 WHERE id = ?')
+      .bind(body.active ? 1 : 0, id)
+      .run();
     await audit(env, { type: 'owner', name: 'Owner' }, body.active ? 'staff.resumed' : 'staff.paused', id, '', clientIp(request));
   }
   if (body.pin !== undefined) {
     const pin = String(body.pin);
     if (!/^\d{4}$/.test(pin)) throw badRequest('Use exactly 4 digits.', { 'ns-pin': 'Use exactly 4 digits.' });
     const { hash, salt } = await makePin(pin);
-    await env.DB.prepare('UPDATE staff SET pin_hash = ?, pin_salt = ? WHERE id = ?').bind(hash, salt, id).run();
+    await env.DB.prepare('UPDATE staff SET pin_hash = ?, pin_salt = ?, session_epoch = session_epoch + 1 WHERE id = ?')
+      .bind(hash, salt, id)
+      .run();
     await audit(env, { type: 'owner', name: 'Owner' }, 'staff.pin.changed', id, '', clientIp(request));
   }
   if (body.name !== undefined) {
     const name = String(body.name).trim().slice(0, 60);
     if (!name) throw badRequest('Enter a name.');
-    await env.DB.prepare('UPDATE staff SET name = ? WHERE id = ?').bind(name, id).run();
+    await env.DB.prepare('UPDATE staff SET name = ?, session_epoch = session_epoch + 1 WHERE id = ?').bind(name, id).run();
   }
   return ok({ message: 'Saved.' }, { cacheSeconds: 0 });
 };
@@ -501,7 +513,9 @@ const staffRevoke: Handler = async ({ env, request, params }) => {
   await requireOwner(env, request);
   assertSameOrigin(request);
   const id = String(params.id ?? '');
-  const res = await env.DB.prepare('UPDATE staff SET revoked = 1, active = 0 WHERE id = ?').bind(id).run();
+  const res = await env.DB.prepare('UPDATE staff SET revoked = 1, active = 0, session_epoch = session_epoch + 1 WHERE id = ?')
+    .bind(id)
+    .run();
   if ((res.meta?.changes ?? 0) === 0) throw notFound('That login no longer exists.');
   await audit(env, { type: 'owner', name: 'Owner' }, 'staff.revoked', id, '', clientIp(request));
   return ok({ message: 'Login revoked.' }, { cacheSeconds: 0 });

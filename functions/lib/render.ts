@@ -25,6 +25,7 @@ import {
   head,
   landingMeta,
   localBusinessLd,
+  ORDER_FAQ_COUNT,
   productLd,
   publicPaths,
   renderLanding,
@@ -139,7 +140,14 @@ export async function renderPublicPage(
     meta = staticMeta('/order', base) as MetaWithCtx;
     meta.jsonLd = [
       localBusinessLd(env, base, { whatsapp: ctx.whatsapp, areas: ctx.areas.map(a => a.name) }),
-      ...productLd(base, ctx.products, ctx.reviews)
+      ...productLd(base, ctx.products, ctx.reviews),
+      /*
+       * /order prints the first four buyer questions under the grid, so it
+       * carries FAQ schema for exactly those. Structured data describing
+       * questions the page does not show is a violation, hence the shared
+       * constant rather than a second hand-written list.
+       */
+      faqLd(ctx.faq.slice(0, ORDER_FAQ_COUNT))
     ];
     meta.ctx = ctx;
     body = await renderOrderPage(ctx, meta);

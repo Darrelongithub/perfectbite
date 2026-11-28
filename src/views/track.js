@@ -6,17 +6,35 @@
  * Payment: real Paystack STK when keys are set; in DEMO_MODE without keys the
  * simulated "Approve M-Pesa (Demo)" / "Prompt times out" pair appears instead.
  */
-import { state, bag, ksh, esc as _esc, clock, STATUS, normalisePhone, access } from '../store.js';
+import { state, bag, ksh, clock, STATUS, normalisePhone, access } from '../store.js';
 import { esc, icon, btn, field, val, price, toast } from '../ui.js';
 import { shareUrl } from '../track-analytics.js';
 
 let pollTimer = null;
 let pollOrderId = null;
+/** Consecutive failed polls, used to back off instead of hammering. */
+let failures = 0;
+const POLL_MS = 4000;
+const POLL_MAX_MS = 60000;
+/** The visibilitychange/focus pair installed by startPolling, if any. */
+let resumeHandlers = null;
 
+/**
+ * Stops the poll *and* detaches the listeners that would restart it. Clearing
+ * the timer alone leaked two listeners (visibilitychange + focus) per visit to
+ * a tracker: after browsing a few orders the page had a pile of handlers all
+ * firing on every tab focus, each re-arming a timer for an order nobody was
+ * looking at any more.
+ */
 export function stopPolling() {
   if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
   pollOrderId = null;
+  if (resumeHandlers) {
+    document.removeEventListener('visibilitychange', resumeHandlers);
+    window.removeEventListener('focus', resumeHandlers);
+    resumeHandlers = null;
+  }
 }
 
 /** The lookup form. */
@@ -243,6 +261,7 @@ function reviewBlock(order, capability) {
 export function startPolling(id, fetchOrder, onUpdate) {
   stopPolling();
   pollOrderId = id;
+  failures = 0;
 
   const tick = async () => {
     if (pollOrderId !== id) return;
@@ -250,22 +269,32 @@ export function startPolling(id, fetchOrder, onUpdate) {
       pollTimer = setTimeout(tick, 4000);
       return;
     }
+    let delay = POLL_MS;
     try {
       const data = await fetchOrder();
       if (pollOrderId !== id) return;
+      failures = 0;
       onUpdate(data);
       if (data?.order?.status >= 5) {
         stopPolling();
         return;
       }
     } catch (err) {
-      // A transient failure should not stop the page from trying again.
+      /*
+       * A transient failure should keep the page trying, but not at full speed:
+       * a customer on a dying connection or a flaky mast would otherwise fire a
+       * request every four seconds for as long as they leave the tab open. Each
+       * consecutive failure doubles the wait up to a minute, and the next
+       * success drops straight back to the normal interval.
+       */
       if (err?.status === 403 || err?.status === 404) {
         stopPolling();
         return;
       }
+      failures += 1;
+      delay = Math.min(POLL_MS * 2 ** failures, POLL_MAX_MS);
     }
-    pollTimer = setTimeout(tick, 4000);
+    pollTimer = setTimeout(tick, delay);
   };
 
   pollTimer = setTimeout(tick, 4000);
@@ -277,6 +306,7 @@ export function startPolling(id, fetchOrder, onUpdate) {
       pollTimer = setTimeout(tick, 200);
     }
   };
+  resumeHandlers = onVisible;
   document.addEventListener('visibilitychange', onVisible);
   window.addEventListener('focus', onVisible);
 }

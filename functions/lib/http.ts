@@ -58,16 +58,29 @@ export function fail(err: unknown): Response {
 /** Sliding alias so handlers read cleanly. */
 export const handle = fail;
 
+/**
+ * Every caller destructures the result (`const { pin } = body`), so the body
+ * must be an object. `JSON.parse` will happily return null, an array, a string
+ * or a number for perfectly valid JSON — and `null.pin` is a TypeError, which
+ * surfaced as a 500 on nearly every public POST endpoint. Rejecting non-object
+ * bodies here fixes the whole class at one choke point rather than at each
+ * handler, where the next handler added would forget.
+ */
 export async function readJson<T>(request: Request): Promise<T> {
   const type = request.headers.get('content-type') ?? '';
   if (!type.includes('application/json')) throw badRequest('Send JSON.');
   const text = await request.text();
   if (text.length > 200_000) throw badRequest('That request is too large.');
+  let parsed: unknown;
   try {
-    return JSON.parse(text) as T;
+    parsed = JSON.parse(text);
   } catch {
     throw badRequest('That request was not valid JSON.');
   }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw badRequest('Send a JSON object.');
+  }
+  return parsed as T;
 }
 
 /**

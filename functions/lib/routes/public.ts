@@ -90,12 +90,23 @@ const create: Handler = async ({ request, env }) => {
     source?: Record<string, unknown>;
   }>(request);
 
-  const items = (body.items ?? []).map(i => ({
-    id: String(i.id ?? ''),
-    qty: Number(i.qty ?? 0),
-    note: String(i.note ?? '')
-  }));
-  const cust = body.customer ?? {};
+  /*
+   * `items` and `customer` are the two fields the rest of this function maps
+   * over, so their shape is checked before the map rather than after it. A bag
+   * of `"classic"` or `{}` used to throw inside `.map` and come back as a 500.
+   */
+  if (!Array.isArray(body.items)) throw badRequest('Send the bag as a list.', { bag: 'Your bag is empty.' });
+  const items = body.items.map(i => {
+    if (!i || typeof i !== 'object') throw badRequest('Bag item missing.', { bag: 'Bag item missing.' });
+    /*
+     * Quantity is passed through as sent, never coerced: `Number("3")` would
+     * turn a string into a valid 3 and let a type the client never meant to
+     * send slip past the integer check downstream. The pricing layer rejects
+     * anything that is not a whole number from 1 to 20.
+     */
+    return { id: String(i.id ?? ''), qty: i.qty as number, note: String(i.note ?? '') };
+  });
+  const cust = body.customer && typeof body.customer === 'object' && !Array.isArray(body.customer) ? body.customer : {};
 
   const name = String(cust.name ?? '').trim();
   const phone = normalizePhone(cust.phone);

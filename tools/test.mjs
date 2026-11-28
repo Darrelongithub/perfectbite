@@ -101,7 +101,10 @@ if (!(await waitForServer(port))) {
 const suites = [
   { name: 'api (contract, security, money)', file: 'tests/api.test.mjs' },
   { name: 'seo (rendering, feeds, attribution)', file: 'tests/seo.test.mjs' },
-  { name: 'ui (rendered DOM, every route)', file: 'tests/ui-render.test.mjs' }
+  { name: 'ui (rendered DOM, every route)', file: 'tests/ui-render.test.mjs' },
+  // Last: it deliberately exhausts rate limits, toggles settings and stock,
+  // rotates PINs and writes hostile rows, which would break a later suite.
+  { name: 'audit (attack surface, regressions)', file: 'tests/audit.test.mjs' }
 ];
 
 let failed = 0;

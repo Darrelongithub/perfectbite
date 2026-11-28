@@ -22,6 +22,7 @@ import {
   robotsTxt,
   sitemapXml
 } from './lib/render';
+import { resolvePublicPage, siteUrl } from './lib/seo';
 
 /* Route modules register themselves on import. */
 import './lib/routes/public';
@@ -77,6 +78,17 @@ const ROOT_FILE = /^\/[^/]+\.[a-z0-9]{2,5}$/i;
  */
 const PAGE_FILE = /^\/(shop|checkout|staff|admin|track)(\/|$)/;
 
+/**
+ * Mirrors parseLocation() in src/router.js. Keep the two in step: a path listed
+ * here serves the app shell at 200, and a path missing here is a real 404.
+ * `/shop` is the legacy alias the router still accepts.
+ */
+const CLIENT_ROUTE =
+  /^\/(?:$|order\/?$|checkout\/?$|shop\/?$|product\/[^/]+\/?$|track(?:\/[^/]+)?\/?$|staff\/?$|admin(?:\/[^/]+)?\/?$|about\/?$|faq\/?$|contact\/?$|pork-sausages-nairobi\/?$|cheese-sausages-kenya\/?$|choma-packs-nairobi\/?$)/;
+
+const isClientRoute = (pathname: string): boolean =>
+  CLIENT_ROUTE.test(pathname) || Boolean(resolvePublicPage(pathname));
+
 export const onRequest: PagesFunction<Env & { ASSETS: Fetcher }> = async (context: PagesContext) => {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -120,7 +132,14 @@ export const onRequest: PagesFunction<Env & { ASSETS: Fetcher }> = async (contex
    * These are also what makes the shop findable at $0 ad spend.
    */
   if (request.method === 'GET' || request.method === 'HEAD') {
-    const base = new URL(request.url).origin;
+    /**
+     * SITE_URL first, request origin second. These files are *consumed
+     * elsewhere* — Google fetches the sitemap and the Merchant feed from the
+     * internet, and a preview deployment would otherwise advertise
+     * `https://<hash>.perfectbite.pages.dev` or `http://127.0.0.1:8788` as the
+     * canonical home of a KSh 2,550 product. See siteUrl() in lib/seo.ts.
+     */
+    const base = siteUrl(env, request);
     if (url.pathname === '/sitemap.xml') {
       return xml(await sitemapXml(env, base));
     }
@@ -158,7 +177,13 @@ export const onRequest: PagesFunction<Env & { ASSETS: Fetcher }> = async (contex
    * a page we know how to render?", and everything else falls through to the
    * static files below.
    */
-  const origin = url.origin;
+  /**
+   * Canonical, og:image and the crawlable links all derive from this origin.
+   * It must be SITE_URL in production: a preview hostname rendering itself as
+   * canonical would ask Google to index a *.pages.dev URL instead of the shop,
+   * and every share card would carry a dead preview link.
+   */
+  const origin = siteUrl(env, request);
   const productId = url.pathname.match(/^\/product\/([\w-]+)\/?$/)?.[1];
   const rendered = productId
     ? await renderProductPage(productId, env, env.ASSETS, origin)
@@ -199,7 +224,27 @@ export const onRequest: PagesFunction<Env & { ASSETS: Fetcher }> = async (contex
     return noindex(new Response(request.method === 'HEAD' ? null : shell.body, { status: 200, headers: shell.headers }));
   }
 
-  // …otherwise this is a client route: return the shell with a clean 200.
+  /*
+   * Only routes the client router actually knows get the shell at 200. Pages'
+   * SPA fallback answers *every* unknown path with the shell and a 200, which
+   * is a soft 404: Google indexes "/definitely-not-a-page" as a real page,
+   * ranks the shell, and then competes with the homepage for the same content.
+   * Anything else is rendered as a real 404 with the shop's own chrome.
+   */
+  if (!isClientRoute(url.pathname)) {
+    const missing = await renderMissing(env, env.ASSETS, siteUrl(env, request));
+    return new Response(request.method === 'HEAD' ? null : missing, {
+      status: 404,
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'public, max-age=0, must-revalidate',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'strict-origin-when-cross-origin',
+        'x-robots-tag': 'noindex, follow'
+      }
+    });
+  }
+
   const shellUrl = new URL('/index.html', url);
   const shell = await env.ASSETS.fetch(new Request(shellUrl.toString(), { method: 'GET', headers: request.headers }));
   const headers = new Headers(shell.headers);

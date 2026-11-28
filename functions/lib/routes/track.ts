@@ -244,6 +244,25 @@ const webhook: Handler = async ({ request, env }) => {
   const orderId = orderIdFromEvent(event);
   const status = String(event.data?.status ?? '').toLowerCase();
 
+  /**
+   * The event *name* is part of the contract, not decoration. `data.status`
+   * alone was accepted, so a signed `charge.failed` (or any other event whose
+   * data happened to carry status:"success") released a pack. Paystack always
+   * sends `event`, so requiring it costs nothing and closes the door.
+   */
+  if (event.event !== 'charge.success') {
+    return json({ ok: true, ignored: true, reason: 'not_a_charge' }, { cacheSeconds: 0 });
+  }
+
+  /**
+   * We price in KES and charge in KES. A signed event for another currency is
+   * not a payment for this order: ₹1,350 and KSh 1,350 are not the same money.
+   */
+  if (String(event.data?.currency ?? '').toUpperCase() !== 'KES') {
+    console.error('paystack webhook for a non-KES currency', orderId, event.data?.currency);
+    return json({ ok: false, error: 'Unsupported currency.' }, { status: 400, cacheSeconds: 0 });
+  }
+
   if (status !== 'success' || !reference) {
     // A failed or pending charge is acknowledged, not retried forever.
     return json({ ok: true, ignored: true }, { cacheSeconds: 0 });

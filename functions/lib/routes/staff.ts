@@ -15,12 +15,14 @@ import {
   audit,
   markPaid,
   nextAction,
+  normalizeReceipt,
+  receiptProblem,
   ticketOrder,
   loadOrder,
   STATUS_HINTS,
   STATUS_LABELS
 } from '../orders';
-import { enforce, clear, LIMITS } from '../ratelimit';
+import { enforce, clear, hit, LIMITS } from '../ratelimit';
 import {
   COOKIE_STAFF,
   clearCookie,
@@ -30,7 +32,8 @@ import {
   readSession,
   requireStaff,
   safeEqual,
-  sessionCookie
+  sessionCookie,
+  staffFingerprint
 } from '../crypto';
 import { normalizePhone } from '../catalog';
 import type { OrderItemRow, OrderRow } from '../types';
@@ -72,9 +75,20 @@ const login: Handler = async ({ env, request }) => {
   if (!staffId) throw badRequest('Choose your name.', { 's-who': 'Choose your name.' });
   if (!/^\d{4}$/.test(pin)) throw badRequest('Enter your 4-digit PIN.', { 's-pin': 'Enter your 4-digit PIN.' });
 
-  const row = await env.DB.prepare('SELECT id, name, role, pin_hash, pin_salt, active, revoked FROM staff WHERE id = ?')
+  const row = await env.DB.prepare(
+    'SELECT id, name, role, pin_hash, pin_salt, active, revoked, session_epoch FROM staff WHERE id = ?'
+  )
     .bind(staffId)
-    .first<{ id: string; name: string; role: string; pin_hash: string; pin_salt: string; active: number; revoked: number }>();
+    .first<{
+      id: string;
+      name: string;
+      role: string;
+      pin_hash: string;
+      pin_salt: string;
+      active: number;
+      revoked: number;
+      session_epoch: number;
+    }>();
 
   // One generic failure for unknown name, wrong PIN, paused or revoked login.
   if (!row || !row.active || row.revoked || !safeEqual(await hashPin(row.pin_salt, pin), row.pin_hash)) {
@@ -82,9 +96,26 @@ const login: Handler = async ({ env, request }) => {
     throw badRequest('Wrong PIN. Check with the owner.', { 's-pin': 'Wrong PIN. Check with the owner.' });
   }
 
+  /*
+   * A successful sign-in resets the attacker's budget. Only clear the bucket
+   * when this device has not already been failing: otherwise someone who
+   * guesses one PIN after four misses gets a clean slate to work through the
+   * next four, and the per-IP limit stops meaning anything.
+   */
+  const prior = await hit(env, `staff-pin:${ip}`, LIMITS.staffPin.limit, LIMITS.staffPin.window);
+  if (prior.ok && prior.remaining >= LIMITS.staffPin.limit - 1) await clear(env, `staff-pin:${ip}`);
   await env.DB.prepare('UPDATE staff SET last_login = ? WHERE id = ?').bind(Date.now(), row.id).run();
-  await clear(env, `staff-pin:${ip}`);
-  const token = await issueSession(env, { k: 'staff', id: row.id, name: row.name, role: row.role as never });
+  const token = await issueSession(env, {
+    k: 'staff',
+    id: row.id,
+    name: row.name,
+    role: row.role as never,
+    /**
+     * Binds the cookie to this exact PIN and account state, so rotating the
+     * PIN, pausing or revoking the login ends this session immediately.
+     */
+    fp: await staffFingerprint(row)
+  });
   await audit(env, { type: 'staff', name: row.name }, 'auth.staff.signin', row.id, '', ip);
   return ok(
     { staff: { id: row.id, name: row.name, role: row.role } },
@@ -221,10 +252,13 @@ const offlineReceipt: Handler = async ({ env, request, params }) => {
 
   const id = String(params.id ?? '').toUpperCase();
   const body = await readJson<{ receipt?: string }>(request);
-  const receipt = String(body.receipt ?? '').trim().toUpperCase();
-  if (!/^[A-Z0-9-]{6,20}$/.test(receipt)) {
-    throw badRequest('Enter a receipt code of 6 to 20 letters and numbers.', { ['r-' + id]: 'Enter 6 to 20 letters and numbers.' });
-  }
+  /*
+   * One validator for every way a receipt is entered, so the kitchen form and
+   * the owner console cannot accept different codes for the same order.
+   */
+  const receipt = normalizeReceipt(body.receipt);
+  const problem = receiptProblem(receipt);
+  if (problem) throw badRequest(problem, { ['r-' + id]: problem });
 
   const order = await markPaid(env, id, {
     receipt,

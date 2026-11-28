@@ -366,6 +366,32 @@ export type PaymentSource = 'paystack_webhook' | 'paystack_verify' | 'offline' |
  * The ONLY path into status 3. Uniqueness of `receipt` is enforced by the
  * partial UNIQUE index, so a replayed M-Pesa code can never pay twice.
  */
+/**
+ * A payment reference, normalised and validated in exactly one place.
+ *
+ * Paystack references are longer than an M-Pesa SMS code, so the ceiling is set
+ * by the longest real source (40) and the floor by the shortest (an M-Pesa code
+ * is 10). Staff typing a code and the owner typing the same code therefore
+ * cannot disagree about what is acceptable: before this, the kitchen form said
+ * 6–20 while `markPaid` said 6–40, so a valid 21-character reference was
+ * rejected by the form and accepted by the API.
+ */
+export const RECEIPT_MIN = 6;
+export const RECEIPT_MAX = 40;
+const RECEIPT_SHAPE = /^[A-Z0-9-]+$/;
+
+export function normalizeReceipt(raw: unknown): string {
+  return String(raw ?? '').trim().toUpperCase();
+}
+
+export function receiptProblem(receipt: string): string | null {
+  if (receipt.length < RECEIPT_MIN || receipt.length > RECEIPT_MAX) {
+    return `Enter a receipt code of ${RECEIPT_MIN} to ${RECEIPT_MAX} letters and numbers.`;
+  }
+  if (!RECEIPT_SHAPE.test(receipt)) return 'Use only letters, numbers and dashes.';
+  return null;
+}
+
 export async function markPaid(
   env: Env,
   id: string,
@@ -379,8 +405,9 @@ export async function markPaid(
     expectedTotal?: number;
   }
 ): Promise<OrderRow> {
-  const receipt = String(opts.receipt ?? '').trim().toUpperCase();
-  if (!/^[A-Z0-9-]{6,40}$/.test(receipt)) throw badRequest('Enter a receipt code of 6 to 40 letters and numbers.');
+  const receipt = normalizeReceipt(opts.receipt);
+  const problem = receiptProblem(receipt);
+  if (problem) throw badRequest(problem);
 
   const order = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first<OrderRow>();
   if (!order) throw notFound('That order does not exist.');

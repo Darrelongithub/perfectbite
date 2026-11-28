@@ -163,7 +163,9 @@ const hasServer = await serverUp();
 
 describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE} — run npm run dev` }, () => {
   test('the shell is small, hashed, and free of inlined assets', async () => {
-    const html = await (await fetch(`${BASE}/`)).text();
+    /* The homepage is server-rendered, so the thing to measure is the app
+       shell itself — the file every private route and the client fallback use. */
+    const html = await (await fetch(`${BASE}/checkout`)).text();
     const size = Buffer.byteLength(html);
     assert.ok(size < 25 * 1024, `shell is ${size} bytes, budget is 25 KB`);
     assert.match(html, /\/assets\/app\.[A-Z0-9]+\.js/);
@@ -213,7 +215,7 @@ describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE}
 
   test('shop, product, about, faq and contact render', async () => {
     for (const [path, needle] of [
-      ['/shop', 'Pick your pack'],
+      ['/order', 'Order your packs'],
       ['/product/chilli', 'Chilli Honey Pork Sausage'],
       ['/about', 'Made by hand'],
       ['/faq', 'Questions, answered'],
@@ -285,8 +287,10 @@ describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE}
       ['#staff', '/staff'],
       ['#admin', '/admin'],
       ['#admin-menu', '/admin/menu'],
-      ['#packs', '/shop'],
-      ['#shop', '/shop'],
+      /* #packs and #shop were the old "jump to the flavours" link; the fast
+         repeat-buyer menu at /order is where returning customers belong now. */
+      ['#packs', '/order'],
+      ['#shop', '/order'],
       ['#checkout', '/checkout'],
       ['#track', '/track'],
       ['#track/PB-1042', '/track/PB-1042'],
@@ -309,6 +313,87 @@ describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE}
       nav.some(entry => entry === 'REPLACE /sta' || entry === 'PUSH /sta' || entry === 'REPLACE /staff'),
       `#kitchen should rewrite to /staff, saw: ${JSON.stringify(nav)}`
     );
+  });
+
+  test('the landing page carries the full sales arc, not just a menu', async () => {
+    const { document, html, errors } = await renderRoute('/');
+    const markup = html();
+
+    /* Desire → proof → objection handling → the ask. Each section is real copy
+       in the client render too, so a hydrated page never flashes a stub. */
+    for (const [id, label] of [
+      ['difference', 'the supermarket contrast table'],
+      ['packs', 'the flavour showcase'],
+      ['reviews', 'the review wall'],
+      ['cooking', 'the cooking guide'],
+      ['faq', 'the buyer FAQ'],
+      ['order-cta', 'the closing call to action']
+    ]) {
+      assert.ok(document.getElementById(id), `${label} (#${id}) is missing from the landing page`);
+    }
+
+    /* The contrast table has both columns and a real number of rows. */
+    assert.ok(document.querySelectorAll('table.compare tbody tr').length >= 5, 'the comparison needs its rows');
+    assert.ok(markup.includes('Not supermarket sausages'));
+
+    /* Approved reviews only: the seeded wall appears, and the pending one does not. */
+    assert.equal(document.querySelectorAll('.review-wall .review').length > 0, true, 'approved reviews should show');
+    assert.ok(!markup.includes('hotter version of the cheese one'), 'an unapproved review must never render');
+
+    /* Two ways to buy: the landing CTA and the fast menu. */
+    assert.ok(markup.includes('Order Your Pack'), 'primary CTA missing');
+    assert.ok(markup.includes('href="/order"'), 'the landing page must link to the fast order menu');
+
+    assert.deepEqual(errors, []);
+  });
+
+  test('/order is the fast repeat-buyer menu with no pitch above the packs', async () => {
+    const { document, html, errors } = await renderRoute('/order');
+    const markup = html();
+    assert.ok(markup.includes('Order your packs'));
+    assert.equal(document.querySelectorAll('.order-card').length, 3, 'one card per flavour');
+    assert.ok(markup.includes('data-act="add"'), 'each card needs an add control');
+    assert.ok(!document.querySelector('.compare'), 'the pitch belongs on /, not here');
+    assert.deepEqual(errors, []);
+  });
+
+  test('the three landing routes render their own headline', async () => {
+    for (const [path, needle] of [
+      ['/pork-sausages-nairobi', 'Fresh Pork Sausages in Nairobi'],
+      /* read from the DOM: linkedom escapes the ampersand in raw innerHTML */
+      ['/cheese-sausages-kenya', 'Cheese'],
+      ['/choma-packs-nairobi', 'Choma Packs']
+    ]) {
+      const { html, document, errors } = await renderRoute(path);
+      const h1 = document.querySelector('h1')?.textContent ?? '';
+      assert.ok(h1.includes(needle), `${path} should carry its own headline, got "${h1}"`);
+      assert.ok(html().includes('class="deep"'), `${path} needs its deep copy sections`);
+      assert.deepEqual(errors, [], `${path} logged an error`);
+    }
+  });
+
+  test('the review form appears only for a delivered order', async () => {
+    /* PB-1042 is status 2 in the seed: nothing to review yet. */
+    const early = await renderRoute('/track/PB-1042?t=demo-token-1042');
+    assert.equal(early.document.querySelector('[data-form=review]'), null, 'no review form before delivery');
+
+    /* PB-1039 is status 5 and delivered. */
+    const done = await renderRoute('/track/PB-1039?t=demo-token-1039');
+    assert.ok(done.document.querySelector('[data-form=review]'), 'a delivered order must offer a review');
+  });
+
+  test('the tracker offers sharing while the order is still moving', async () => {
+    /* PB-1042 is status 2: the customer is waiting, which is exactly when a
+       group order is being planned. */
+    const { document, html } = await renderRoute('/track/PB-1042?t=demo-token-1042');
+    assert.ok(html().includes('Share Perfect Bite on WhatsApp'), 'the referral loop should be offered');
+
+    /* The share link must carry the attribution tag, or the referral is
+       invisible in the owner's channel report. */
+    const share = decodeURIComponent(document.querySelector('a[href*="wa.me"]')?.getAttribute('href') ?? '');
+    assert.ok(share.includes('utm_source=whatsapp_share'), `share link needs utm_source=whatsapp_share, got: ${share.slice(0, 120)}`);
+    /* And it must point at the fast order menu, not the long sales page. */
+    assert.ok(share.includes('/order?') || share.includes('/order'), 'the share should land on the order menu');
   });
 
   test('the mobile flavour pills are a real above-the-fold control (Upgrade A)', async () => {

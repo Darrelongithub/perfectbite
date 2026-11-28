@@ -4,6 +4,7 @@
  */
 import { state, bag, me, ksh, plural, normalisePhone } from '../store.js';
 import { esc, icon, btn, field, val, qtyBox, emptyBag, price, productImage, toast } from '../ui.js';
+import { sourcePayload } from '../track-analytics.js';
 
 /* -------------------------------------------------------------------------- */
 /* Bag                                                                        */
@@ -173,10 +174,16 @@ export function validateOrder() {
   return { errors, customer: c, phone };
 }
 
+/**
+ * The order body. `source` carries the marketing attribution captured on the
+ * visitor's first page view; the server normalises it and stores it as
+ * orders.utm_*, which is what feeds "Where Orders Come From" in /admin.
+ */
 export function orderPayload(customer, phone) {
   return {
     items: bag.payload(),
     coupon: state.coupon.code || undefined,
+    source: sourcePayload(),
     customer: {
       name: customer['c-name'],
       phone,

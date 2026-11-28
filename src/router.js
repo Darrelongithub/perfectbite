@@ -15,8 +15,9 @@
 
 const LEGACY = {
   home: '/',
-  packs: '/shop',
-  shop: '/shop',
+  packs: '/order',
+  shop: '/order',
+  order: '/order',
   how: '/#how',
   choose: '/#choose',
   cooking: '/#cooking',
@@ -33,15 +34,36 @@ const LEGACY = {
 
 const SECTION_ROUTES = new Set(['/#how', '/#choose', '/#cooking', '/#meats']);
 
+/**
+ * Programmatic landing pages. Each targets a distinct search intent, so each
+ * gets its own route name (and therefore its own page title and view) rather
+ * than being a query string on the homepage.
+ */
+export const LANDING_ROUTES = {
+  'pork-sausages-nairobi': 'landing:pork-sausages-nairobi',
+  'cheese-sausages-kenya': 'landing:cheese-sausages-kenya',
+  'choma-packs-nairobi': 'landing:choma-packs-nairobi'
+};
+
 export function parseLocation(pathname = location.pathname, search = location.search) {
   const clean = pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search);
   const parts = clean.split('/').filter(Boolean);
 
   if (parts.length === 0) return { name: 'home', path: '/' };
-  if (parts[0] === 'shop') return { name: 'home', section: 'packs', path: '/shop' };
-  if (parts[0] === 'product') return { name: 'product', arg: decodeURIComponent(parts[1] ?? ''), path: clean };
+
+  /* Fast repeat-buyer menu. */
+  if (parts[0] === 'order') return { name: 'order', path: '/order' };
+
+  /* Programmatic SEO landing pages. */
+  if (parts.length === 1 && LANDING_ROUTES[parts[0]]) {
+    return { name: 'landing', landing: parts[0], path: clean };
+  }
+
+  /* /shop was the old packs anchor; /order is where it belongs now. */
+  if (parts[0] === 'shop') return { name: 'order', path: '/order' };
   if (parts[0] === 'checkout') return { name: 'checkout', path: clean };
+  if (parts[0] === 'product') return { name: 'product', arg: decodeURIComponent(parts[1] ?? ''), path: clean };
   if (parts[0] === 'track') {
     return parts[1]
       ? { name: 'track', arg: decodeURIComponent(parts[1]).toUpperCase(), token: params.get('t') ?? '', path: clean }
@@ -73,7 +95,9 @@ export function hashToPath(hash) {
 }
 
 export const TITLES = {
-  home: 'Fresh sausages in Nairobi',
+  home: 'Handcrafted 800g Gourmet Sausages in Nairobi',
+  order: 'Order your packs',
+  landing: 'Gourmet sausages in Nairobi',
   product: 'Pack',
   checkout: 'Checkout',
   track: 'Track your order',

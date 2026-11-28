@@ -35,8 +35,18 @@ function shell(css, js) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#5C1F1A">
+<!--
+  This is the app shell: the shared head and the empty containers that the
+  client bundle fills. Public page routes never ship it raw — the edge renderer
+  (functions/lib/render.ts) replaces the metadata and the content of the main
+  container with the real page, so crawlers get finished HTML.
+  Private routes (/staff, /admin, /checkout, /track/*) do ship it raw, which is
+  why they are noindex: their content belongs to one logged-in session and must
+  never be cached at the edge or listed in a search result.
+-->
 <meta name="description" content="Small-batch pork sausages, made fresh in Nairobi. Order online, pay by M-Pesa when your pack is ready.">
 <title>Perfect Bite 254 · Fresh sausages in Nairobi</title>
+<noscript></noscript>
 <link rel="preload" href="/fonts/zilla-slab-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/assets/${css}">

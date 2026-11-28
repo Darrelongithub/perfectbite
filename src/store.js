@@ -51,6 +51,10 @@ export const state = {
   fresh: new Set(),
   /** the order this browser just placed, so /track can open without a lookup */
   lastOrder: null,
+  /** star rating currently chosen on the tracker's review form */
+  rating: 0,
+  /** order ids this browser has already reviewed: { 'PB-1042': true } */
+  reviewed: {},
   offline: typeof navigator !== 'undefined' ? !navigator.onLine : false
 };
 

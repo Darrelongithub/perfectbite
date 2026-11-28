@@ -10,6 +10,7 @@
  */
 import type { Campaign, Env } from './types';
 import { getSettings, listAreas, listProducts, meatAvailability, toPublicProduct } from './catalog';
+import { listPublicReviews, summarise } from './seo';
 import { isDemo } from './crypto';
 
 export const CAMPAIGNS: Record<Campaign, { label: string; headline: string; ribbon: string }> = {
@@ -34,11 +35,12 @@ export const isCampaign = (v: unknown): v is Campaign =>
   v === 'standard' || v === 'christmas' || v === 'easter';
 
 export async function buildBootstrap(env: Env) {
-  const [products, meats, areas, settings] = await Promise.all([
+  const [products, meats, areas, settings, reviews] = await Promise.all([
     listProducts(env),
     meatAvailability(env),
     listAreas(env),
-    getSettings(env)
+    getSettings(env),
+    listPublicReviews(env)
   ]);
 
   const campaign: Campaign = isCampaign(settings.campaign) ? settings.campaign : 'standard';
@@ -50,6 +52,13 @@ export async function buildBootstrap(env: Env) {
     /** staff may type an M-Pesa code only when the owner switched this on */
     offlinePayments: settings.offline === '1',
     products: products.map(p => toPublicProduct(p, meats)),
+    /**
+     * Approved reviews only, never the moderation state and never the reviewer's
+     * order id: this payload is public. Sharing `listPublicReviews` with the edge
+     * renderer means the wall on screen and the ratings in JSON-LD cannot differ.
+     */
+    reviews: reviews.map(r => ({ name: r.name, rating: r.rating, body: r.body, productId: r.productId })),
+    reviewsSummary: summarise(reviews),
     meats,
     meatOrder: Object.keys(meats),
     areas: areas.map(a => ({ name: a.name, fee: a.fee, kind: a.kind })),
@@ -65,6 +74,18 @@ export async function buildBootstrap(env: Env) {
         bake: settings['videos.bake'] ?? ''
       },
       deliveryNote: settings.delivery_note ?? 'We deliver across Nairobi only for now.'
+    },
+    /**
+     * Marketing IDs, public by design: they ship in the page so the browser can
+     * fire pixels. Empty means "not configured", and the client then emits no
+     * third-party script at all.
+     */
+    marketing: {
+      ga4Id: settings.ga4_id ?? '',
+      metaPixelId: settings.meta_pixel_id ?? '',
+      tiktokPixelId: settings.tiktok_pixel_id ?? '',
+      googleReviewUrl: settings.google_maps_review_url ?? '',
+      shareText: settings.whatsapp_share_text?.trim() || ''
     }
   };
 }

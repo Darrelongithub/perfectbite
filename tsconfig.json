@@ -12,9 +12,9 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
-    "allowJs": false,
+    "allowJs": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["functions/**/*.ts"],
+  "include": ["functions/**/*.ts", "src/seo-copy.js"],
   "exclude": ["node_modules", "dist", "public", "tests"]
 }

@@ -27,7 +27,10 @@ import {
   TITLES
 } from './router.js';
 import { renderHeader, renderFooter, renderBanner, renderDemoBar, toggleTheme, onScroll, isDemo, setDemoCollapsed } from './views/chrome.js';
-import { homeView, productView, aboutView, faqView, contactView, notFound } from './views/home.js';
+import { productView, aboutView, faqView, contactView, notFound } from './views/home.js';
+import { landingView, orderView } from './views/marketing.js';
+import { LANDING_PAGES } from './seo-copy.js';
+import { captureSource, loadPixels, setBoot, sourcePayload, trackEvent } from './track-analytics.js';
 import { bagDialog, searchResults, checkoutView, validateOrder, orderPayload } from './views/shop.js';
 import {
   trackLookupView,
@@ -54,8 +57,36 @@ import {
   ownerDelivery,
   ownerTeam,
   ownerCampaign,
+  ownerReviews,
+  ownerMarketing,
   ownerSettings
 } from './views/admin.js';
+
+/**
+ * Re-fetch the public bootstrap payload after an owner change that the
+ * storefront should reflect immediately (an approved review, a campaign flip).
+ */
+async function refreshPublicData() {
+  try {
+    state.boot = await api.bootstrap();
+    state.meats = { ...state.boot.meats };
+    setBoot(state.boot);
+  } catch {
+    /* the next navigation will retry */
+  }
+}
+
+/**
+ * Per-route document title. Landing pages and products use the same headline
+ * the edge renderer put in `<head>` so a client-side navigation keeps the title
+ * correct, and the two never disagree.
+ */
+function pageTitle(r) {
+  if (r.name === 'landing' && LANDING_PAGES[r.landing]) return LANDING_PAGES[r.landing].title;
+  if (r.name === 'home') return 'Handcrafted 800g Gourmet Sausages in Nairobi — Real Meat, No Filler';
+  const name = TITLES[r.name] ?? 'Perfect Bite 254';
+  return `${name} · Perfect Bite 254`;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Boot                                                                       */
@@ -76,6 +107,14 @@ async function boot() {
   }
   state.meats = { ...state.boot.meats };
   state.ready = true;
+
+  /**
+   * Marketing runs after the shop is usable, never before: attribution is a
+   * localStorage read, and the pixels are injected only if the owner saved IDs.
+   */
+  captureSource();
+  setBoot(state.boot);
+  loadPixels(state.boot.marketing);
   renderFooter(route());
   navigate({ first: true });
 }
@@ -106,7 +145,13 @@ function navigate({ first = false } = {}) {
   try {
     switch (r.name) {
       case 'home':
-        html = homeView();
+        html = landingView();
+        break;
+      case 'landing':
+        html = landingView(LANDING_PAGES[r.landing]);
+        break;
+      case 'order':
+        html = orderView();
         break;
       case 'product':
         html = productView(r.arg);
@@ -141,13 +186,22 @@ function navigate({ first = false } = {}) {
   }
 
   main.innerHTML = html;
-  document.title = `${TITLES[r.name] ?? 'Perfect Bite 254'} · Perfect Bite 254`;
+  document.title = pageTitle(r);
 
   if (r.name === 'home') {
     mountWheel();
     if (r.section) requestAnimationFrame(() => document.getElementById(r.section)?.scrollIntoView({ behavior: first ? 'instant' : 'smooth' }));
   }
-  if (r.name === 'product') window.scrollTo({ top: 0, behavior: 'instant' });
+  if (r.name === 'product') {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    /* Standard pixel event: the visitor is looking at one pack. */
+    const p = (state.boot?.products ?? []).find(x => x.id === r.arg);
+    if (p) trackEvent('ViewContent', { contentId: p.id, value: p.price });
+  }
+  /* Standard pixel event: they reached checkout with something to buy. */
+  if (r.name === 'checkout' && bag.count()) {
+    trackEvent('InitiateCheckout', { value: bag.subtotal() });
+  }
   if (r.name === 'track' && r.arg) openTracker(r.arg, r.token);
   if (r.name === 'kitchen') afterKitchenRender();
   if (r.name === 'admin') afterAdminRender(r.arg ?? 'today');
@@ -240,6 +294,10 @@ function renderOwnerTab(tab, data) {
       return ownerTeam(data.staff, data.settings);
     case 'campaign':
       return ownerCampaign(data);
+    case 'reviews':
+      return ownerReviews(data);
+    case 'marketing':
+      return ownerMarketing(data, data.settings ?? ownerTabData.settings);
     case 'settings':
       return ownerSettings(data, ownerTabData.today);
     default:
@@ -291,6 +349,12 @@ async function fetchOwnerTab(tab) {
     }
     case 'campaign':
       return api.adminSettings();
+    case 'reviews':
+      return api.adminReviews();
+    case 'marketing': {
+      const [settings, traction] = await Promise.all([api.adminSettings(), api.adminTraction(30)]);
+      return { settings, traction };
+    }
     case 'settings': {
       const settings = await api.adminSettings();
       return { ...settings };
@@ -583,12 +647,14 @@ const ACT = {
       delete state.drafts[`note-${id}`];
       bumpBag();
       showBag();
+      trackEvent('AddToCart', { contentId: id, value: bag.subtotal() });
     }
   },
   pick: id => {
     if (bag.add(id, state.who ?? 1)) {
       bumpBag();
       showBag();
+      trackEvent('AddToCart', { contentId: id, value: bag.subtotal() });
     }
   },
   choose: () => {
@@ -853,6 +919,36 @@ const ACT = {
     download('perfectbite-leads.csv', csv);
   },
   'owner-reset-demo': () => ACT['demo-reset'](),
+
+  /* ---- reviews moderation ---- */
+  'review-approve': async id => {
+    await api.adminReviewModerate(id, 'approve');
+    await refreshPublicData();
+    await afterAdminRender('reviews');
+    toast('Published. It is on the home page now.');
+  },
+  'review-hide': async id => {
+    await api.adminReviewModerate(id, 'hide');
+    await refreshPublicData();
+    await afterAdminRender('reviews');
+    toast('Hidden from the site. The record is kept.');
+  },
+  'review-delete': id => {
+    openDialog(
+      'mid',
+      `<h2 style="font-size:28px">Delete this review?</h2>
+       <p class="muted">It disappears for good. Hiding keeps the record instead.</p>
+       <form class="stack" data-form="reviewdelete" data-id="${esc(id)}" novalidate>
+         <div class="row"><button class="btn go">Delete it</button>
+         <button type="button" class="btn line" data-act="close">Cancel</button></div>
+       </form>`
+    );
+  },
+
+  'traction-refresh': async () => {
+    await afterAdminRender('marketing');
+    toast('Refreshed.');
+  },
   'owner-receipt': id => {
     openDialog(
       'mid',
@@ -947,6 +1043,35 @@ async function refreshKitchen() {
 /* Forms                                                                      */
 /* -------------------------------------------------------------------------- */
 const FORM = {
+  async marketing(form) {
+    form.querySelectorAll('button').forEach(b => (b.disabled = true));
+    try {
+      await api.adminSaveSettings({
+        ga4Id: val('m-ga4_id', ''),
+        metaPixelId: val('m-meta_pixel_id', ''),
+        tiktokPixelId: val('m-tiktok_pixel_id', ''),
+        googleReviewUrl: val('m-google_maps_review_url', '')
+      });
+      await refreshPublicData();
+      await afterAdminRender('marketing');
+      toast('Marketing settings saved.');
+    } catch (err) {
+      form.querySelectorAll('button').forEach(b => (b.disabled = false));
+      state.errors = err.fields ?? {};
+      toast(err.message, 'err');
+      throw err;
+    }
+  },
+  async reviewdelete(form) {
+    await api.adminReviewModerate(form.dataset.id, 'delete');
+    closeDialog();
+    await refreshPublicData();
+    await afterAdminRender('reviews');
+    toast('Deleted.');
+  },
+  review(form) {
+    return ACT.submitReview(form);
+  },
   async order(form) {
     const { errors, customer, phone } = validateOrder();
     state.errors = Object.fromEntries(Object.entries(errors).map(([k, v]) => [k, v]));
@@ -962,6 +1087,12 @@ const FORM = {
     try {
       const res = await api.createOrder(orderPayload(customer, phone), requestId);
       const order = res.order;
+      /* Purchase fires with the server's total, never the browser's estimate. */
+      trackEvent('Purchase', {
+        transactionId: order.id,
+        value: order.total,
+        contentId: bag.payload()[0]?.id
+      });
       access.grant(order.id, order.trackingToken, phone);
       state.lastOrder = order;
       if (customer['c-save'] !== false && customer['c-save'] !== 'false') {
@@ -1019,6 +1150,51 @@ const FORM = {
       state.errors = err.fields ?? { 't-id': err.message };
       state.lookupError = Object.keys(err.fields ?? {}).length ? '' : err.message;
       $('#main').innerHTML = trackLookupView();
+      focusFirstError();
+    }
+  },
+
+  /**
+   * The tracker's star picker. Kept in state so a re-render (the tracker polls
+   * every 4s) does not throw away the rating someone just tapped.
+   */
+  rate: arg => {
+    state.rating = Number(arg) || 0;
+    $$('.stars-picker .seg button').forEach(b => {
+      b.setAttribute('aria-pressed', String(b.dataset.arg === String(state.rating)));
+    });
+  },
+
+  /**
+   * Submit a review for a delivered order. The server enforces all three rules
+   * (delivered, capability held, one per order); this only surfaces the result.
+   */
+  async submitReview(form) {
+    const id = form.dataset.id;
+    const body = val('r-body', '').trim();
+    state.errors = {};
+    if (!state.rating) {
+      state.errors['r-rating'] = 'Tap a star rating first.';
+      render();
+      focusFirstError();
+      return;
+    }
+    if (!body) {
+      state.errors['r-body'] = 'Add a line about your order.';
+      render();
+      focusFirstError();
+      return;
+    }
+    try {
+      await api.reviewOrder(id, access.get(id), { rating: state.rating, body });
+      state.reviewed = { ...(state.reviewed ?? {}), [id]: true };
+      state.rating = 0;
+      delete state.drafts['r-body'];
+      toast('Thank you. Your review is with the owner for approval.');
+      render();
+    } catch (err) {
+      state.errors = err.fields ?? { 'r-body': err.message };
+      render();
       focusFirstError();
     }
   },

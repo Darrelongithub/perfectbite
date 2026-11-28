@@ -164,6 +164,16 @@ export interface CreateOrderInput {
     riderNote?: string;
   };
   coupon?: string;
+  /** Marketing attribution captured on the visitor's first page view. */
+  source?: Campaign;
+}
+
+/** Raw, untrusted attribution as it arrives from the browser. */
+export interface Campaign {
+  utmSource?: unknown;
+  utmMedium?: unknown;
+  utmCampaign?: unknown;
+  referrer?: unknown;
 }
 
 export interface CreateOrderResult {
@@ -205,13 +215,14 @@ export async function createOrder(
   const seq = seqRow.value;
   const id = `PB-${seq}`;
   const trackingToken = randomToken(24);
+  const src = input.source ?? {};
 
   const statements = [
     env.DB.prepare(
       `INSERT INTO orders (id, seq, status, customer_name, customer_phone, county, constituency, area, street, landmark,
                            rider_note, subtotal, discount, fee, total, coupon_code, tracking_token, request_key,
-                           created_at, updated_at)
-       VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                           created_at, updated_at, utm_source, utm_medium, utm_campaign, referrer)
+       VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       id,
       seq,
@@ -231,7 +242,11 @@ export async function createOrder(
       trackingToken,
       requestKey,
       now,
-      now
+      now,
+      normaliseUtm(src.utmSource),
+      normaliseUtm(src.utmMedium),
+      normaliseUtm(src.utmCampaign),
+      normaliseUtm(src.referrer)
     ),
     ...priced.items.map(i =>
       env.DB.prepare(
@@ -416,4 +431,21 @@ export async function recordPrompt(env: Env, id: string, actor: Actor, ip = ''):
     .run();
   await audit(env, actor, 'order.prompt.sent', id, `prompt #${order.prompts_sent + 1}`, ip);
   return order.prompts_sent + 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Marketing attribution                                                     */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Attribution values are attacker-controlled (they arrive in a URL anyone can
+ * craft), so they are bounded and stripped to a safe alphabet before they reach
+ * D1 or the owner's dashboard. Empty becomes NULL so the "where orders come
+ * from" GROUP BY does not grow a blank bucket.
+ */
+export function normaliseUtm(value: unknown): string | null {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (!raw) return null;
+  const clean = raw.replace(/[^a-z0-9._\-/]/g, '').slice(0, 60);
+  return clean || null;
 }

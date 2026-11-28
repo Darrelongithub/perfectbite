@@ -67,5 +67,7 @@ export const LIMITS = {
   /** coupon guessing */
   coupon: { limit: 20, window: 600 },
   /** STK push triggering */
-  pay: { limit: 6, window: 600 }
+  pay: { limit: 6, window: 600 },
+  /** review submission: stops one connection spamming a delivered order */
+  review: { limit: 5, window: 3600 }
 } as const;

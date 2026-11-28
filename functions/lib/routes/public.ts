@@ -86,6 +86,8 @@ const create: Handler = async ({ request, env }) => {
     customer?: Record<string, unknown>;
     coupon?: string;
     requestId?: string;
+    /** { utmSource, utmMedium, utmCampaign, referrer } from the browser */
+    source?: Record<string, unknown>;
   }>(request);
 
   const items = (body.items ?? []).map(i => ({
@@ -117,6 +119,18 @@ const create: Handler = async ({ request, env }) => {
   }
 
   const { coupon } = await resolveCoupon(env, body.coupon, priced.subtotal);
+
+  /**
+   * Where the sale came from. Captured client-side on the first page view and
+   * carried through checkout, then bounded here: it is user input, so it is
+   * normalised rather than trusted (see normaliseUtm).
+   */
+  const source = {
+    utmSource: body.source?.utmSource,
+    utmMedium: body.source?.utmMedium,
+    utmCampaign: body.source?.utmCampaign,
+    referrer: body.source?.referrer
+  };
 
   /* Idempotency: a repeated requestId returns the order already created. */
   const requestKey = body.requestId ? String(body.requestId).slice(0, 64) : null;
@@ -167,7 +181,8 @@ const create: Handler = async ({ request, env }) => {
         landmark,
         riderNote: String(cust.riderNote ?? cust.rider ?? '')
       },
-      coupon: body.coupon
+      coupon: body.coupon,
+      source
     },
     priced,
     coupon,

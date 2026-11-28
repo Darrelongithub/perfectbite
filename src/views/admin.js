@@ -416,4 +416,169 @@ export function ownerSettings(settings, data) {
   </div>`;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Reviews: moderation                                                        */
+/* -------------------------------------------------------------------------- */
+/**
+ * Pending first, because that is the only thing needing a decision. Approving
+ * publishes to the home page, the landing pages and the JSON-LD rating; hiding
+ * takes it down again without destroying the record.
+ */
+export function ownerReviews(data) {
+  const reviews = data?.reviews ?? [];
+  const pending = reviews.filter(r => !r.approved);
+  const live = reviews.filter(r => r.approved);
+
+  const row = r => `<article class="panel review-row ${r.approved ? 'is-live' : 'is-pending'}">
+    <div class="review-head">
+      <p class="stars" aria-label="${r.rating} of 5">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</p>
+      <span class="chip ${r.approved ? 'ok' : ''}">${r.approved ? 'Live on the site' : 'Waiting for you'}</span>
+    </div>
+    <blockquote><p>${esc(r.body)}</p></blockquote>
+    <p class="muted small">${esc(r.name || r.customer_name || 'A customer')} · order ${esc(r.order_id)}${
+      r.area ? ` · ${esc(r.area)}` : ''
+    } · ${clock(r.created_at)}</p>
+    <div class="row">
+      ${
+        r.approved
+          ? btn('review-hide', 'Hide from the site', 'line sm', String(r.id))
+          : btn('review-approve', 'Approve and publish', 'go sm', String(r.id))
+      }
+      ${btn('review-delete', 'Delete', 'line sm', String(r.id))}
+    </div>
+  </article>`;
+
+  return `<div class="stack" style="gap:20px">
+    <section class="panel stack">
+      <div class="row" style="justify-content:space-between;align-items:baseline">
+        <h2 style="margin:0">Reviews</h2>
+        <span class="chip ${pending.length ? '' : 'ok'}">${pending.length} waiting · ${live.length} live</span>
+      </div>
+      <p class="muted small">
+        Only a customer holding a delivered order can leave a review, and only one per order.
+        Nothing appears on the site until you approve it here. Approved reviews also feed the
+        star rating Google shows in search results.
+      </p>
+    </section>
+
+    ${pending.length ? `<section class="stack"><h3>Waiting for approval</h3>${pending.map(row).join('')}</section>` : ''}
+    ${live.length ? `<section class="stack"><h3>Live on the site</h3>${live.map(row).join('')}</section>` : ''}
+    ${!reviews.length ? '<p class="muted">No reviews yet. Customers are invited to review once their order is delivered.</p>' : ''}
+  </div>`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Marketing and traction                                                     */
+/* -------------------------------------------------------------------------- */
+export function ownerMarketing(data, settings) {
+  const m = settings ?? {};
+  const traction = data?.traction ?? null;
+  const channels = traction?.channels ?? [];
+  const top = channels.length ? channels[0] : null;
+
+  const bar = c => `<li class="channel-row">
+    <span class="channel-name">${esc(channelLabel(c.source))}</span>
+    <span class="channel-bar"><i style="width:${Math.max(2, c.share)}%"></i></span>
+    <b>${c.orders}</b>
+    <span class="muted small">${c.share}% · ${ksh(c.revenue)}</span>
+  </li>`;
+
+  return `<div class="grid2">
+    <form class="panel stack" data-form="marketing" novalidate style="align-items:stretch">
+      <h2>Tracking and pixels</h2>
+      <p class="muted small">
+        Paste an ID and the matching pixel starts firing standard events — View Content, Add to
+        Cart, Start Checkout and Purchase with the KES total. Leave a field empty and no
+        third-party script is loaded at all.
+      </p>
+      ${field('m-ga4_id', 'Google Analytics 4', { value: m.ga4Id ?? '', hint: 'G-XXXXXXXXXX' })}
+      ${field('m-meta_pixel_id', 'Meta (Facebook & Instagram) pixel', { value: m.metaPixelId ?? '', hint: '15–16 digits from Events Manager' })}
+      ${field('m-tiktok_pixel_id', 'TikTok pixel', { value: m.tiktokPixelId ?? '', hint: 'From TikTok Events Manager' })}
+      ${field('m-google_maps_review_url', 'Google review link', {
+        value: m.googleReviewUrl ?? '',
+        hint: 'Shown to customers after a delivered order',
+        attrs: 'inputmode="url" placeholder="https://g.page/r/…"'
+      })}
+      <button class="btn go sm">Save marketing settings</button>
+      <p class="muted small">
+        Audiences build themselves: anyone who viewed a pack is a View Content audience, anyone
+        who checked out is a Start Checkout audience. That is what makes the TikTok and Instagram
+        retargeting work without any code.
+      </p>
+    </form>
+
+    <section class="panel stack">
+      <h2>Where orders come from</h2>
+      ${
+        !traction
+          ? '<p class="muted">Loading…</p>'
+          : `<p class="muted small">Last ${traction.days} days · ${traction.totalOrders} order${
+              traction.totalOrders === 1 ? '' : 's'
+            }</p>
+      ${
+        channels.length
+          ? `<ul class="channels">${channels.map(bar).join('')}</ul>`
+          : '<p class="muted">No orders in this period yet.</p>'
+      }
+      ${
+        top
+          ? `<p class="muted small"><b>${esc(channelLabel(top.source))}</b> is your strongest channel right now at ${top.share}% of orders. ${
+              top.source === 'direct'
+                ? 'Direct means the visitor was not tagged — often a bookmark, a typed address, or WhatsApp word of mouth without a link. Adding ?utm_source= to the links you share turns those into a channel you can read.'
+                : `Keep doing what you are doing there, and put the same effort into the others.`
+            }</p>`
+          : ''
+      }
+      ${
+        traction?.campaigns?.length
+          ? `<h3 style="font-size:20px">Campaigns</h3><ul class="small" style="padding-left:18px;display:flex;flex-direction:column;gap:4px">${traction.campaigns
+              .map(c => `<li>${esc(c.campaign)} — ${c.orders} order${c.orders === 1 ? '' : 's'}, ${ksh(c.revenue)}</li>`)
+              .join('')}</ul>`
+          : ''
+      }`
+      }
+      <p class="muted small">
+        Every order records the <code>utm_source</code> the visitor arrived with, plus the referral
+        site when there is one. The WhatsApp share button on the tracker uses
+        <code>utm_source=whatsapp_share</code>, so referrals show up here as their own channel
+        instead of hiding inside direct.
+      </p>
+      ${btn('traction-refresh', 'Refresh', 'line sm')}
+    </section>
+
+    <section class="panel stack" style="grid-column:1/-1;align-items:flex-start">
+      <h2>Free listings and search</h2>
+      <p class="muted small">
+        Your packs are listed for Google Shopping and Google Images through a feed generated from
+        your live menu and prices — no ad spend, no Merchant Center software.
+      </p>
+      <div class="row">
+        <a class="btn line sm" href="/merchant-feed.xml" target="_blank" rel="noopener">Merchant feed</a>
+        <a class="btn line sm" href="/sitemap.xml" target="_blank" rel="noopener">Sitemap</a>
+        <a class="btn line sm" href="/robots.txt" target="_blank" rel="noopener">robots.txt</a>
+      </div>
+      <p class="muted small">
+        In Google Merchant Center, add <code>https://perfectbite.co.ke/merchant-feed.xml</code> as a
+        scheduled feed. It updates itself from your menu, so a price change reaches Shopping
+        within the hour.
+      </p>
+    </section>
+  </div>`;
+}
+
+/** Channel names as the owner would say them. */
+export function channelLabel(source) {
+  const map = {
+    direct: 'Direct / unknown',
+    tiktok: 'TikTok',
+    ig_bio: 'Instagram bio',
+    instagram: 'Instagram',
+    google: 'Google search',
+    whatsapp_share: 'WhatsApp referral',
+    facebook: 'Facebook',
+    referral: 'Other referral'
+  };
+  return map[source] ?? source;
+}
+
 export { icon };

@@ -87,7 +87,19 @@ export const api = {
     post(withCapability(`/api/orders/${encodeURIComponent(id)}/pay/verify`, capability), { reference }),
   demoApprove: (id, capability) => post(withCapability(`/api/orders/${encodeURIComponent(id)}/approve`, capability)),
 
+  /**
+   * A review is submitted with the same capability that opens the tracker, so
+   * the server can prove the reviewer received the order.
+   */
+  reviewOrder: (id, capability, payload) =>
+    post(withCapability(`/api/orders/${encodeURIComponent(id)}/review`, capability), payload),
+
   demoReset: () => post('/api/demo/reset'),
+
+  /* owner: reviews + traction */
+  adminReviews: () => get('/api/admin/reviews'),
+  adminReviewModerate: (id, action) => post(`/api/admin/reviews/${encodeURIComponent(id)}?action=${encodeURIComponent(action)}`),
+  adminTraction: (days = 30) => get(`/api/admin/traction?days=${days}`),
 
   /* staff */
   staffSession: () => get('/api/staff/session', { redirectOn401: false }),

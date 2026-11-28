@@ -293,3 +293,123 @@ the real D1 schema and the real headers.
 - CSP, `X-Content-Type-Options`, `Referrer-Policy`, `frame-ancestors 'none'` and a
   permissions policy are set in `public/_headers`.
 - Rate limits: orders, lookups, coupons, STK pushes, staff PINs, owner PIN.
+
+---
+
+## 12. Being found: search, shopping and sharing
+
+The shop is built to acquire customers at $0 ad spend. Four things do that work,
+and all four run from your live menu rather than from anything typed by hand.
+
+### The two kinds of page
+
+| Page | Job | Who lands there |
+| --- | --- | --- |
+| `/` | Sell. Desire, proof, objection handling, then the ask. | A cold visitor from Google or a shared link |
+| `/order` | Get out of the way. Packs, quantities, bag. | A repeat buyer, from a WhatsApp link |
+
+`/pork-sausages-nairobi`, `/cheese-sausages-kenya` and `/choma-packs-nairobi` are
+real pages targeting three different searches. Each has its own headline, its own
+copy and its own canonical URL — they are not the homepage with a different title,
+because Google treats that as spam and you would deserve it.
+
+### Everything is server-rendered
+
+Every public page is rendered on Cloudflare's edge before it is sent, so
+Googlebot, Bing, WhatsApp, Instagram and TikTok all receive a finished page with
+a real `<h1>`, copy, a canonical URL, Open Graph tags and JSON-LD. The React-free
+JavaScript bundle then boots on top of that same markup — one source of words in
+`src/seo-copy.js`, consumed by both.
+
+Nothing needs configuring for this. It is simply how the site is served.
+
+### What is in the HTML for a crawler
+
+- **`LocalBusiness` / `FoodEstablishment`** — Nairobi, KES, M-Pesa accepted, the
+  24 estates you deliver to, opening hours, and your TikTok/Instagram links.
+- **`Product` + `Offer`** — one per flavour, with the live price from D1 and
+  `InStock`/`OutOfStock` from your stock toggle.
+- **`AggregateRating`** — only when you have at least one approved review. It is
+  never invented.
+- **`FAQPage`** — the same questions and answers a customer reads in the accordion.
+
+### Google Shopping for free
+
+`/merchant-feed.xml` is a Google Merchant Center feed generated from your live
+menu. To list your packs in Google Shopping and Google Images:
+
+1. Open **Google Merchant Center** → **Products → Feeds → Add feed**.
+2. Choose **Scheduled fetch**, enter `https://perfectbite.co.ke/merchant-feed.xml`,
+   and set it to fetch daily.
+3. Wait for the products to be approved. Prices and stock update themselves from
+   your menu, so a price change reaches Shopping without you touching Merchant
+   Center again.
+
+The feed and the sitemap (`/sitemap.xml`) are both generated per request from D1.
+`/robots.txt` points at the sitemap and closes off `/staff`, `/admin`, `/checkout`,
+`/track` and `/api/`.
+
+### IndexNow (optional, worth two minutes)
+
+Set an `INDEXNOW_KEY` secret and saving a product, switching campaign or approving
+a review will ping the search indexes immediately:
+
+```bash
+npx wrangler pages secret put INDEXNOW_KEY --project-name perfectbite
+# paste any 32+ character random string; the same key is served at /<key>.txt
+```
+
+### Where orders come from
+
+Every order records the `utm_source` the visitor arrived with — from a link, or
+from the referring site when the link had no tag. `/admin → Marketing` shows the
+breakdown as bars, with orders, revenue and share per channel.
+
+**Tag your links.** A link with no tag is recorded as *direct / unknown*, which
+tells you nothing:
+
+```
+https://perfectbite.co.ke/order?utm_source=tiktok&utm_medium=social&utm_campaign=nyama-drop
+https://perfectbite.co.ke/?utm_source=ig_bio
+https://perfectbite.co.ke/choma-packs-nairobi?utm_source=whatsapp_share
+```
+
+The WhatsApp share button on the tracker already carries
+`utm_source=whatsapp_share`, so referrals show up as their own channel.
+
+### Retargeting pixels, without code
+
+`/admin → Marketing` takes a GA4 ID, a Meta pixel ID and a TikTok pixel ID. Paste
+one and the matching pixel starts firing `ViewContent`, `AddToCart`,
+`InitiateCheckout` and `Purchase` with the KES total and the order id — which is
+what lets TikTok and Meta build retargeting and lookalike audiences from your
+visitors. Leave the field empty and no third-party script is loaded at all.
+
+### Reviews and the referral loop
+
+- While an order is still moving, the tracker offers **"Share Perfect Bite on
+  WhatsApp"** with the attribution tag built in.
+- When it is delivered, the customer gets a one-tap star rating and a one-line
+  comment. Only the person holding that order's link can review, only after
+  delivery, and only once per order.
+- Nothing appears publicly until you approve it in **`/admin → Reviews`**. Approve
+  publishes it to the homepage, the landing pages and the star rating in Google's
+  results; hide takes it down again without deleting the record.
+
+### Checking it works
+
+```bash
+npm run test:seo     # 30 checks: rendering, schema, feeds, attribution, reviews
+```
+
+Or by hand, in a private browser window:
+
+1. `curl -s https://perfectbite.co.ke/ | grep -o '<h1>[^<]*'` — a real headline,
+   not an empty shell.
+2. Paste `https://perfectbite.co.ke/` into WhatsApp — you should see a title,
+   description and photo.
+3. Open `https://perfectbite.co.ke/merchant-feed.xml` — your products with KES
+   prices.
+4. Share a link tagged `?utm_source=tiktok`, order through it, and watch the
+   channel appear in `/admin → Marketing`.
+5. Search Google for `site:perfectbite.co.ke` after a few days.

@@ -373,8 +373,12 @@ dialog.mid{margin:9vh auto auto;width:min(620px,calc(100% - 32px));border-radius
 /* --- Upgrade A: mobile above-the-fold flavour pills ----------------------- */
 .flavour-pills{display:none}
 @media (max-width:600px){
-  .hero .wrap{grid-template-areas:"wheel" "pills" "info"}
+  /* Upgrade A, restated for the sales hero: wheel, then the flavour pills, then
+     the headline and copy. The pills must be the first tappable thing after the
+     plates, so the three flavours are reachable without scrolling past an h1. */
+  .hero .wrap{grid-template-areas:"wheel" "pills" "info";grid-template-columns:1fr}
   .hero .wheel{grid-area:wheel}
+  .hero .hero-copy{grid-area:info}
   .hero .flavour-pills{grid-area:pills;display:flex;gap:8px;overflow-x:auto;padding:2px 0 14px;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch}
   .hero .flavour-pills::-webkit-scrollbar{display:none}
   .hero .flavour-pills button{
@@ -386,6 +390,7 @@ dialog.mid{margin:9vh auto auto;width:min(620px,calc(100% - 32px));border-radius
   .hero .flavour-pills button .dot{width:7px;height:7px;border-radius:99px;background:var(--orange)}
   .hero .flavour-pills button[aria-pressed=true] .dot{background:var(--wine)}
   .hero .info{grid-area:info}
+  .hero .pager{margin-top:10px}
 }
 
 /* --- Tablet/mobile tweaks the real API needs ----------------------------- */
@@ -453,3 +458,132 @@ dialog .panel{background:var(--surface)}
   .spinner{animation:none}
   *{animation-duration:.001ms!important;animation-iteration-count:1!important}
 }
+
+/* ========================================================================== */
+/* Sales landing page, fast order menu, reviews and traction (2025 additions)  */
+/* ========================================================================== */
+
+/* --- hero additions: category headline + CTAs, without disturbing the wheel --- */
+.hero .hero-copy{display:flex;flex-direction:column;align-items:flex-start;gap:14px}
+.hero h1{font-size:clamp(30px,3.6vw,54px);line-height:1.02;min-height:0;display:block}
+.hero h1 em{display:block;font-style:normal;color:#F0C9A8;font-size:.62em;margin-top:.28em;letter-spacing:.01em}
+.hero .hero-sub{font:400 clamp(15px,1.35vw,19px)/1.5 var(--body);color:#F0D8C8;max-width:44ch}
+.hero .row{display:flex;flex-wrap:wrap;gap:12px;margin:6px 0 2px}
+.hero .hero-facts{list-style:none;display:flex;flex-wrap:wrap;gap:8px 18px;margin:4px 0 0;padding:0;font:500 13px/1.4 var(--body);color:#EBCBB9}
+.hero .hero-facts li{display:flex;align-items:center;gap:7px}
+.hero .hero-facts li::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--orange,#E8622A)}
+.hero .pager{margin-top:14px}
+/* The hero copy column must not stretch the grid row taller than the wheel. */
+.hero .hero-copy{grid-column:1;min-width:0}
+
+/* --- campaign ribbon (only when a campaign is active) --- */
+.ribbon.campaign{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;justify-content:center;text-align:center;
+  padding:12px 18px;background:var(--campaign-accent,#D4AF37);color:#26120C;font:500 14px/1.4 var(--body)}
+.ribbon.campaign strong{font:700 15px/1.3 var(--body);letter-spacing:.06em;text-transform:uppercase}
+.ribbon.campaign span{opacity:.85}
+
+/* --- "Not supermarket sausages" comparison --- */
+.compare-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:18px}
+table.compare{width:100%;min-width:560px;border-collapse:collapse;background:var(--surface);
+  border:1px solid var(--line);border-radius:18px;overflow:hidden;font:400 15px/1.45 var(--body)}
+table.compare caption{text-align:left}
+table.compare th,table.compare td{padding:13px 16px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+table.compare thead th{font:700 12px/1.3 var(--body);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);background:var(--alt)}
+table.compare tbody th{font:600 15px/1.35 var(--body);color:var(--ink);width:26%}
+table.compare td.ours{font-weight:600;color:var(--ink);background:color-mix(in srgb,var(--orange,#E8622A) 7%,transparent)}
+table.compare td.theirs{color:var(--muted);text-decoration-color:var(--line)}
+table.compare tr:last-child th,table.compare tr:last-child td{border-bottom:0}
+@media (max-width:640px){
+  /* Stack into label/value pairs instead of forcing a sideways scroll. */
+  table.compare{min-width:0}
+  table.compare thead{display:none}
+  table.compare tbody tr{display:grid;grid-template-columns:1fr;gap:2px;padding:12px 14px;border-bottom:1px solid var(--line)}
+  table.compare tbody th,table.compare tbody td{padding:0;border:0;background:none;width:auto}
+  table.compare td.ours::before{content:"Perfect Bite — ";font:700 11px/1 var(--body);letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+  table.compare td.theirs{font-size:13px}
+  table.compare td.theirs::before{content:"Supermarket — ";font:600 11px/1 var(--body);letter-spacing:.08em;text-transform:uppercase}
+}
+
+/* --- flavour showcase cards --- */
+.flavour-card{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:center;
+  padding-block:clamp(24px,3vw,44px);border-bottom:1px solid var(--line)}
+.flavour-card:nth-child(even) img{order:2}
+.flavour-card img{width:100%;height:auto;border-radius:20px;display:block}
+.flavour-card h3{font-size:clamp(24px,2.4vw,34px);margin-bottom:10px}
+.flavour-card .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.flavour-card.soldout img{filter:grayscale(.5);opacity:.7}
+@media (max-width:760px){
+  .flavour-card{grid-template-columns:1fr}
+  .flavour-card:nth-child(even) img{order:0}
+}
+
+/* --- deep copy blocks for the programmatic landing pages --- */
+.deep{margin-top:28px;max-width:70ch}
+.deep h2{font-size:clamp(22px,2.1vw,30px);margin-bottom:10px}
+.deep p{font:400 17px/1.62 var(--body);color:var(--muted)}
+.lede{font:400 clamp(18px,1.7vw,22px)/1.6 var(--body);max-width:66ch;color:var(--ink)}
+
+/* --- review wall --- */
+.review-wall{list-style:none;display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));padding:0;margin:0}
+.review{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.review .stars{font-size:17px;letter-spacing:2px;color:#D4AF37;margin:0}
+.review blockquote{margin:0}
+.review blockquote p{font:400 16px/1.55 var(--body);color:var(--ink)}
+.review .by{font:600 13px/1.4 var(--body);margin:0}
+.review-done{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:16px;margin-top:14px}
+
+/* --- cooking guide --- */
+.cook-steps{list-style:none;display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));padding:0;margin:0 0 16px}
+.cook-steps li{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:18px}
+.cook-steps h3{font-size:19px;margin-bottom:6px}
+.cook-steps p{font:400 15px/1.5 var(--body);color:var(--muted);margin-bottom:10px}
+
+/* --- order page (fast repeat-buyer menu) --- */
+.order-grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));margin:24px 0}
+.order-card{background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:0 0 18px;display:flex;flex-direction:column;overflow:hidden}
+.order-card img{width:100%;height:auto;aspect-ratio:4/3;object-fit:cover;display:block}
+.order-card h2{font-size:22px;margin:14px 16px 4px}
+.order-card .price{margin:0 16px 6px}
+.order-card>p.muted{margin:0 16px 14px;flex:1}
+.order-card .row{margin:0 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.order-card.soldout{opacity:.72}
+.order-foot{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;padding:8px 0 28px}
+
+/* --- tracker: share + review --- */
+.share-box{margin-top:14px;padding-top:14px;border-top:1px dashed var(--line)}
+.review-form{margin-top:16px}
+.review-form h2{font-size:24px}
+.stars-picker .seg{flex-wrap:wrap}
+.stars-picker .seg button{letter-spacing:1px;font-size:15px;color:#D4AF37}
+
+/* --- owner: reviews moderation + traction --- */
+.review-row{display:flex;flex-direction:column;gap:10px;padding:16px 18px}
+.review-row.is-pending{border-left:4px solid var(--orange,#E8622A)}
+.review-row .review-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.review-row .stars{margin:0;color:#D4AF37;letter-spacing:2px}
+.review-row blockquote{margin:0}
+.review-row blockquote p{font:400 15px/1.5 var(--body)}
+
+.channels{list-style:none;display:flex;flex-direction:column;gap:10px;padding:0;margin:12px 0 0}
+.channel-row{display:grid;grid-template-columns:110px minmax(0,1fr) 34px auto;gap:10px;align-items:center;font:400 14px/1.3 var(--body)}
+.channel-name{font-weight:600}
+.channel-bar{height:10px;border-radius:6px;background:var(--alt);overflow:hidden}
+.channel-bar i{display:block;height:100%;border-radius:6px;background:var(--accent)}
+.channel-row b{text-align:right}
+@media (max-width:560px){
+  .channel-row{grid-template-columns:96px minmax(0,1fr) 28px}
+  .channel-row .muted{grid-column:1/-1;text-align:right}
+}
+
+/* --- landing page responsive tidy --- */
+@media (max-width:760px){
+  .hero .wrap{grid-template-columns:1fr}
+  .hero h1{font-size:clamp(27px,7.4vw,38px)}
+  .hero .hero-sub{font-size:15px}
+  .order-grid{grid-template-columns:1fr}
+}
+
+/* --- /order explainer --- */
+.how-list{display:grid;gap:12px;padding-left:22px;max-width:70ch}
+.how-list li{font:400 16px/1.6 var(--body);color:var(--muted)}
+.how-list b{color:var(--ink)}

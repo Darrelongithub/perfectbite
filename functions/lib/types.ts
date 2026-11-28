@@ -14,6 +14,14 @@ export interface Env {
   /** Paystack secret key. Absent → STK is not live. */
   PAYSTACK_SECRET_KEY?: string;
   SITE_NAME?: string;
+  /**
+   * Absolute origin used for canonical URLs, Open Graph images and the Merchant
+   * feed. Falls back to the request origin, which is right in dev and wrong on
+   * pages.dev, so production should set it.
+   */
+  SITE_URL?: string;
+  /** IndexNow key. When set, menu/campaign saves ping the search indexes. */
+  INDEXNOW_KEY?: string;
 }
 
 export type Role = 'Kitchen' | 'Packing' | 'Dispatch';

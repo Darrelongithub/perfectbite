@@ -298,6 +298,67 @@ const webhook: Handler = async ({ request, env }) => {
   return json({ ok: true }, { cacheSeconds: 0 });
 };
 
+/* -------------------------------------------------------------------------- */
+/* POST /api/orders/:id/review  — verified-purchase review                     */
+/* -------------------------------------------------------------------------- */
+/**
+ * A review can only be written by someone who can already prove they own the
+ * order (tracking token, or order id + phone), and only once the order has
+ * actually been delivered (status 5).
+ *
+ * Two independent guarantees, because one is not enough:
+ *   • the status check here stops a review before the pack arrives;
+ *   • the UNIQUE index on reviews.order_id stops a replayed request, a
+ *     double-tap, or two browser tabs producing two reviews.
+ *
+ * The row lands with approved = 0. Nothing reaches the storefront, the landing
+ * pages or the AggregateRating until the owner approves it in /admin, so an
+ * unmoderated or hostile review can never be published.
+ */
+const review: Handler = async ctx => {
+  assertSameOrigin(ctx.request);
+  const ip = clientIp(ctx.request);
+  await enforce(ctx.env, `review:${ip}`, LIMITS.review.limit, LIMITS.review.window, 'Too many review attempts.');
+
+  const { order, viewer } = await requireViewer(ctx);
+  if (order.status !== 5) throw conflict('You can review this once your pack has been delivered.');
+  if (!viewer.canPay) throw forbidden('Only the customer who received this order can review it.');
+
+  const body = await readJson<{ rating?: number; body?: string; name?: string; productId?: string }>(ctx.request);
+  const rating = Math.round(Number(body.rating));
+  const text = String(body.body ?? '').trim().slice(0, 400);
+  const name = String(body.name ?? '').trim().slice(0, 40) || firstName(order.customer_name);
+
+  const fields: Record<string, string> = {};
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) fields['r-rating'] = 'Pick a rating from 1 to 5 stars.';
+  if (!text) fields['r-body'] = 'Add a line about your order.';
+  if (Object.keys(fields).length) throw badRequest('Check the highlighted fields.', fields);
+
+  const existing = await ctx.env.DB.prepare('SELECT id FROM reviews WHERE order_id = ?').bind(order.id).first<{ id: number }>();
+  if (existing) throw conflict('You have already reviewed this order. Thank you.');
+
+  try {
+    await ctx.env.DB.prepare(
+      `INSERT INTO reviews (order_id, product_id, name, rating, body, approved, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?)`
+    )
+      .bind(order.id, String(body.productId ?? '').slice(0, 40), name, rating, text, Date.now())
+      .run();
+  } catch (e) {
+    // The UNIQUE index is the real guard; a race loses here rather than winning.
+    if (String(e).includes('UNIQUE')) throw conflict('You have already reviewed this order. Thank you.');
+    throw e;
+  }
+
+  await audit(ctx.env, viewer.actor, 'review.submitted', order.id, `${rating}/5`, ip);
+  return ok({ submitted: true, pending: true }, { cacheSeconds: 0 });
+};
+
+const firstName = (full: string): string => {
+  const first = String(full ?? '').trim().split(/\s+/)[0] ?? '';
+  return first ? `${first.charAt(0).toUpperCase()}${first.slice(1)}` : 'A customer';
+};
+
 group('/api', [
   ['GET', '/orders/:id', getOrder],
   ['POST', '/orders/lookup', lookup],
@@ -305,5 +366,6 @@ group('/api', [
   ['POST', '/orders/:id/pay', pay],
   ['POST', '/orders/:id/pay/verify', payVerify],
   ['POST', '/orders/:id/approve', approve],
+  ['POST', '/orders/:id/review', review],
   ['POST', '/webhooks/paystack', webhook]
 ]);

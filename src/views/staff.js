@@ -241,6 +241,8 @@ export const OWNER_TABS = [
   ['delivery', 'Delivery and coupons'],
   ['team', 'Staff'],
   ['campaign', 'Campaign'],
+  ['reviews', 'Reviews'],
+  ['marketing', 'Marketing'],
   ['settings', 'Settings']
 ];
 

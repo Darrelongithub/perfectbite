@@ -100,6 +100,7 @@ if (!(await waitForServer(port))) {
 /* ------------------------------------------------------------------ suites --- */
 const suites = [
   { name: 'api (contract, security, money)', file: 'tests/api.test.mjs' },
+  { name: 'seo (rendering, feeds, attribution)', file: 'tests/seo.test.mjs' },
   { name: 'ui (rendered DOM, every route)', file: 'tests/ui-render.test.mjs' }
 ];
 

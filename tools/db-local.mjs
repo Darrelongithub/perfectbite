@@ -11,7 +11,7 @@
  * The local D1 lives under .wrangler/state/v3/d1 — created automatically.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,7 @@ if (reset) {
   writeFileSync(
     file,
     [
+      'DROP TABLE IF EXISTS reviews;',
       'DROP TABLE IF EXISTS order_items;',
       'DROP TABLE IF EXISTS orders;',
       'DROP TABLE IF EXISTS audit_log;',
@@ -71,13 +72,19 @@ const run = (file, label) => {
   console.log('done');
 };
 
-const schema = join(root, 'migrations', '0001_init.sql');
+/**
+ * Apply every schema migration in filename order, then the seed. Numbered
+ * migrations are additive (`0003` only ALTERs and CREATEs), so replaying them
+ * is safe and a developer never has to remember which ones are new.
+ */
+const schemaFiles = readdirSync(join(root, 'migrations'))
+  .filter(f => /^\d{4}_.*\.sql$/.test(f))
+  .sort()
+  .map(f => [join(root, 'migrations', f), `migrations/${f}`]);
+
 const seedFile = join(root, 'migrations', 'seeds', seed);
 
-for (const [file, label] of [
-  [schema, 'migrations/0001_init.sql'],
-  [seedFile, `migrations/seeds/${seed}`]
-]) {
+for (const [file, label] of [...schemaFiles, [seedFile, `migrations/seeds/${seed}`]]) {
   if (!existsSync(file)) {
     console.error(`missing ${file}`);
     process.exit(1);
@@ -89,13 +96,13 @@ for (const [file, label] of [
 const out = execFileSync(
   wrangler,
   ['d1', 'execute', 'perfectbite', '--local', '--json', '--command',
-   'SELECT (SELECT COUNT(*) FROM products) AS products, (SELECT COUNT(*) FROM areas) AS areas, (SELECT COUNT(*) FROM orders) AS orders, (SELECT COUNT(*) FROM settings) AS settings'],
+   'SELECT (SELECT COUNT(*) FROM products) AS products, (SELECT COUNT(*) FROM areas) AS areas, (SELECT COUNT(*) FROM orders) AS orders, (SELECT COUNT(*) FROM settings) AS settings, (SELECT COUNT(*) FROM reviews) AS reviews'],
   { cwd: root, encoding: 'utf8' }
 );
 try {
   const parsed = JSON.parse(out.slice(out.indexOf('[')));
   const row = parsed[0]?.results?.[0] ?? {};
-  console.log(`· local D1 ready → ${row.products} products, ${row.areas} areas, ${row.orders} orders, ${row.settings} settings`);
+  console.log(`· local D1 ready → ${row.products} products, ${row.areas} areas, ${row.orders} orders, ${row.reviews} reviews, ${row.settings} settings`);
   if (!row.products || !row.areas) {
     console.error('seed did not load expected rows');
     process.exit(1);

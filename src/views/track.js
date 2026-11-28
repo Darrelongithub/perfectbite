@@ -8,6 +8,7 @@
  */
 import { state, bag, ksh, esc as _esc, clock, STATUS, normalisePhone, access } from '../store.js';
 import { esc, icon, btn, field, val, price, toast } from '../ui.js';
+import { shareUrl } from '../track-analytics.js';
 
 let pollTimer = null;
 let pollOrderId = null;
@@ -122,8 +123,19 @@ export function trackerView(order, opts = {}) {
 
   if (s === 5) {
     action = `<div class="row">${btn('reorder', 'Reorder same pack', 'go', order.id)}
-      <a class="btn line" href="/shop">Shop the flavours</a></div>`;
+      <a class="btn line" href="/order">See all packs</a></div>${reviewBlock(order, capability)}`;
   }
+
+  /**
+   * The referral loop. Shown while the order is still moving (someone waiting
+   * for a pack is the most likely person to be planning a group order), and it
+   * deliberately carries utm_source=whatsapp_share so a sale that comes back
+   * through it is credited to the referral in /admin → Traction.
+   */
+  const shareBtn = `<a class="btn line" target="_blank" rel="noopener" href="${shareUrl(
+    '/order',
+    state.boot?.marketing?.shareText
+  )}">${icon('wa')} Share Perfect Bite on WhatsApp</a>`;
 
   const supportWhatsApp = state.boot?.settings?.whatsapp;
   const supportBtn = supportWhatsApp
@@ -147,6 +159,7 @@ export function trackerView(order, opts = {}) {
         <p>${order.discount ? `Discount −${ksh(order.discount)}<br>` : ''}Delivery ${ksh(order.fee)}<br>
           <b>Total ${ksh(order.total)}</b>${s >= 3 && order.receipt ? `<br>Receipt ${esc(order.receipt)}` : ''}</p>
         ${supportBtn}
+        ${live && capability ? `<div class="share-box"><p class="muted small">Ordering for a group? Send this page to the group chat.</p>${shareBtn}</div>` : ''}
       </div>
 
       <div class="stack" style="align-items:stretch">
@@ -167,6 +180,60 @@ export function trackerView(order, opts = {}) {
         )}</p>
       </div>
     </div>
+  </div>`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Review form (delivered orders only)                                        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One review per delivered order, enforced by a UNIQUE index on the server.
+ * The form is only rendered for a viewer holding the order's capability, so a
+ * stranger with the order id alone never sees a rating control.
+ *
+ * `state.reviewed[orderId]` is set after a successful submit so the form is
+ * replaced immediately rather than waiting for the next poll.
+ */
+function reviewBlock(order, capability) {
+  if (!capability) return '';
+  if (state.reviewed?.[order.id]) {
+    return `<div class="review-done waves"><b>Thank you.</b>
+      <p class="small">Your review is with the owner for approval. Once it is approved it appears on the home page.</p></div>`;
+  }
+
+  const mapsUrl = state.boot?.marketing?.googleReviewUrl;
+  return `<div class="review-form waves" id="reviewBox">
+    <h2 style="font-size:24px">How was your pack?</h2>
+    <p class="muted small">One review per order. The owner reads every one.</p>
+    <form data-form="review" data-id="${esc(order.id)}" novalidate>
+      <fieldset class="choices stars-picker">
+        <legend>Your rating</legend>
+        <div class="seg">
+          ${[5, 4, 3, 2, 1]
+            .map(
+              n =>
+                `<button type="button" data-act="rate" data-arg="${n}" aria-pressed="${
+                  String(state.rating) === String(n)
+                }" aria-label="${n} star${n === 1 ? '' : 's'}">${'★'.repeat(n)}</button>`
+            )
+            .join('')}
+        </div>
+      </fieldset>
+      ${field('r-body', 'One line about it', {
+        area: true,
+        hint: 'What did you cook it with, and would you order again?',
+        attrs: 'maxlength="400"'
+      })}
+      <div class="row">
+        <button class="btn go">Send review</button>
+        ${
+          mapsUrl
+            ? `<a class="btn line" target="_blank" rel="noopener" href="${esc(mapsUrl)}">Also post on Google</a>`
+            : ''
+        }
+      </div>
+    </form>
   </div>`;
 }
 

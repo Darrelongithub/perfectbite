@@ -30,6 +30,8 @@ import {
   getSettings
 } from '../catalog';
 import { isCampaign, CAMPAIGNS } from '../bootstrap';
+import { landingsAsPaths, pingIndexNow } from '../render';
+import { siteUrl } from '../seo';
 import type { Env, ProductRow } from '../types';
 
 const secureCookie = (request: Request): boolean => new URL(request.url).protocol === 'https:';
@@ -541,6 +543,11 @@ const settingsUpdate: Handler = async ({ env, request }) => {
     whatsapp?: string;
     phone?: string;
     videos?: Record<string, string>;
+    ga4Id?: string;
+    metaPixelId?: string;
+    tiktokPixelId?: string;
+    googleReviewUrl?: string;
+    campaignRibbon?: string;
   }>(request);
 
   const changed: string[] = [];
@@ -576,9 +583,47 @@ const settingsUpdate: Handler = async ({ env, request }) => {
       changed.push('videos.' + key);
     }
   }
+  if (body.campaignRibbon !== undefined) {
+    await setSetting(env, 'campaign_ribbon', String(body.campaignRibbon).slice(0, 160), 1);
+    changed.push('campaign_ribbon');
+  }
+
+  /**
+   * Marketing IDs. Validated rather than trusted: a pixel ID is injected into
+   * a script URL, so a value containing quotes or slashes would be an injection
+   * point on every page of the storefront. Each pattern is deliberately strict
+   * about the shape the platform actually issues.
+   */
+  const pixelFields: [keyof typeof body, string, RegExp, string][] = [
+    ['ga4Id', 'ga4_id', /^G-[A-Z0-9]{4,20}$/i, 'Looks like G-XXXXXXXXXX.'],
+    ['metaPixelId', 'meta_pixel_id', /^\d{6,20}$/, 'That is the numeric ID from Meta Events Manager.'],
+    /**
+     * TikTok's base code is served from events.js?id=CCXXXXXXXXXXXXXXX, so a
+     * copy-pasted "ID" suffix (which their dashboard shows) must be stripped
+     * before the value reaches that URL.
+     */
+    ['tiktokPixelId', 'tiktok_pixel_id', /^[A-Z0-9]{8,32}$/i, 'Paste the pixel ID from TikTok Events Manager.'],
+    ['googleReviewUrl', 'google_maps_review_url', /^https:\/\/\S+$/i, 'Paste the full https:// link to your Google review page.']
+  ];
+  for (const [field, setting, pattern, hint] of pixelFields) {
+    const raw = body[field];
+    if (raw === undefined) continue;
+    let value = String(raw).trim();
+    if (setting === 'tiktok_pixel_id') value = value.replace(/^ID[:\s]*/i, '');
+    if (value && !pattern.test(value)) throw badRequest(hint, { ['m-' + setting]: hint });
+    await setSetting(env, setting, value, 1);
+    changed.push(setting);
+  }
+
   if (!changed.length) throw badRequest('Nothing to update.');
 
   await audit(env, { type: 'owner', name: 'Owner' }, 'settings.updated', changed.join(', ').slice(0, 80), '', clientIp(request));
+
+  /* Menu or campaign changed → tell the search engines, without blocking the save. */
+  if (changed.some(c => c.startsWith('campaign'))) {
+    void pingIndexNow(env, siteUrl(env), ['/', ...landingsAsPaths()]);
+  }
+
   return ok({ changed }, { cacheSeconds: 0 });
 };
 
@@ -676,6 +721,154 @@ const auditList: Handler = async ({ env, request, url }) => {
   return ok({ log: results ?? [] }, { cacheSeconds: 0 });
 };
 
+/**
+ * Split 100 percentage points across `values` proportionally, with no rounding
+ * drift, using the largest-remainder method.
+ */
+function largestRemainder(values: number[], total: number): number[] {
+  if (!total) return values.map(() => 0);
+  const exact = values.map(v => (v / total) * 100);
+  const floors = exact.map(Math.floor);
+  let left = 100 - floors.reduce((a, b) => a + b, 0);
+  const order = exact
+    .map((v, i) => ({ i, rem: v - Math.floor(v) }))
+    .sort((a, b) => b.rem - a.rem);
+  const out = [...floors];
+  for (const { i } of order) {
+    if (left <= 0) break;
+    out[i] = (out[i] ?? 0) + 1;
+    left--;
+  }
+  return out;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reviews: moderation                                                         */
+/* -------------------------------------------------------------------------- */
+const reviewsList: Handler = async ({ env, request }) => {
+  await requireOwner(env, request);
+  const { results } = await env.DB.prepare(
+    `SELECT r.*, o.customer_name, o.area, o.total
+       FROM reviews r JOIN orders o ON o.id = r.order_id
+      ORDER BY r.approved ASC, r.created_at DESC
+      LIMIT 200`
+  ).all<{ approved: number }>();
+  const pending = (results ?? []).filter(r => r.approved === 0).length;
+  return ok({ reviews: results ?? [], pending }, { cacheSeconds: 0 });
+};
+
+/**
+ * Approve or hide a review. Un-approving is supported on purpose: the owner
+ * should be able to take something down without deleting the record, so the
+ * audit trail keeps showing it existed.
+ */
+const reviewModerate: Handler = async ({ env, request, params, url }) => {
+  await requireOwner(env, request);
+  assertSameOrigin(request);
+  const id = Number(params.id);
+  if (!Number.isInteger(id) || id <= 0) throw badRequest('Unknown review.');
+
+  const action = url.searchParams.get('action') ?? 'approve';
+  if (!['approve', 'hide', 'delete'].includes(action)) throw badRequest('Unknown action.');
+
+  const row = await env.DB.prepare('SELECT id, order_id, approved FROM reviews WHERE id = ?').bind(id).first();
+  if (!row) throw notFound('That review no longer exists.');
+
+  if (action === 'delete') {
+    await env.DB.prepare('DELETE FROM reviews WHERE id = ?').bind(id).run();
+    await audit(env, { type: 'owner', name: 'Owner' }, 'review.deleted', String(id), '', clientIp(request));
+    return ok({ deleted: true }, { cacheSeconds: 0 });
+  }
+
+  const approved = action === 'approve' ? 1 : 0;
+  await env.DB.prepare('UPDATE reviews SET approved = ?, approved_at = ? WHERE id = ?')
+    .bind(approved, approved ? Date.now() : null, id)
+    .run();
+  await audit(env, { type: 'owner', name: 'Owner' }, approved ? 'review.approved' : 'review.hidden', String(id), '', clientIp(request));
+
+  if (approved) void pingIndexNow(env, siteUrl(env), ['/', ...landingsAsPaths()]);
+  return ok({ approved: Boolean(approved) }, { cacheSeconds: 0 });
+};
+
+/* -------------------------------------------------------------------------- */
+/* Traction: where orders come from                                            */
+/* -------------------------------------------------------------------------- */
+/**
+ * The channel breakdown. `orders.source` is captured from the UTM parameters on
+ * the visitor's first page view, so this is the honest answer to "is TikTok
+ * worth the effort?" rather than a guess.
+ *
+ * Orders with no source are reported as "direct / unknown" instead of being
+ * dropped: a shop where half the orders have no attribution is telling the
+ * owner something important about the WhatsApp word-of-mouth channel.
+ */
+const traction: Handler = async ({ env, request, url }) => {
+  await requireOwner(env, request);
+  const days = Math.min(Math.max(Number(url.searchParams.get('days') ?? 30) || 30, 1), 365);
+  const since = Date.now() - days * 864e5;
+
+  const { results: channels } = await env.DB.prepare(
+    `SELECT COALESCE(NULLIF(trim(utm_source), ''), 'direct') AS source,
+            COUNT(*) AS orders,
+            SUM(total) AS revenue
+       FROM orders
+      WHERE created_at >= ?
+      GROUP BY source
+      ORDER BY orders DESC`
+  )
+    .bind(since)
+    .all<{ source: string; orders: number; revenue: number }>();
+
+  const { results: campaigns } = await env.DB.prepare(
+    `SELECT utm_campaign AS campaign, COUNT(*) AS orders, SUM(total) AS revenue
+       FROM orders
+      WHERE created_at >= ? AND utm_campaign IS NOT NULL AND trim(utm_campaign) <> ''
+      GROUP BY utm_campaign
+      ORDER BY orders DESC
+      LIMIT 20`
+  )
+    .bind(since)
+    .all<{ campaign: string; orders: number; revenue: number }>();
+
+  const { results: daily } = await env.DB.prepare(
+    `SELECT date(created_at / 1000, 'unixepoch') AS day, COUNT(*) AS orders
+       FROM orders
+      WHERE created_at >= ?
+      GROUP BY day
+      ORDER BY day DESC
+      LIMIT 90`
+  )
+    .bind(since)
+    .all<{ day: string; orders: number }>();
+
+  const total = (channels ?? []).reduce((n, c) => n + Number(c.orders ?? 0), 0);
+  /**
+   * Largest-remainder rounding. Rounding each share independently makes the
+   * bars add up to 98% or 102%, which looks like a bug to the person reading it.
+   * This hands out the leftover points to the channels with the biggest
+   * fractional parts, so the breakdown always totals exactly 100.
+   */
+  const shares = largestRemainder(
+    (channels ?? []).map(c => Number(c.orders ?? 0)),
+    total
+  );
+  return ok(
+    {
+      days,
+      totalOrders: total,
+      channels: (channels ?? []).map((c, i) => ({
+        source: c.source,
+        orders: Number(c.orders ?? 0),
+        revenue: Number(c.revenue ?? 0),
+        share: shares[i] ?? 0
+      })),
+      campaigns: campaigns ?? [],
+      daily: daily ?? []
+    },
+    { cacheSeconds: 0 }
+  );
+};
+
 group('/api/admin', [
   ['GET', '/session', session],
   ['POST', '/login', login],
@@ -708,5 +901,10 @@ group('/api/admin', [
   ['POST', '/orders/:id/receipt', orderReceipt],
   ['GET', '/leads', leadsList],
   ['GET', '/leads.csv', leadsExport],
-  ['GET', '/audit', auditList]
+  ['GET', '/audit', auditList],
+  ['GET', '/reviews', reviewsList],
+  ['POST', '/reviews/:id', reviewModerate],
+  ['PUT', '/reviews/:id', reviewModerate],
+  ['DELETE', '/reviews/:id', reviewModerate],
+  ['GET', '/traction', traction]
 ]);

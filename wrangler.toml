@@ -36,5 +36,10 @@ migrations_dir = "migrations"
 DEMO_MODE = "true"
 SITE_NAME = "Perfect Bite 254"
 
+# The canonical origin used in <link rel="canonical">, og:image, the sitemap and
+# the Merchant feed. It falls back to the request origin, which is right in dev
+# and wrong on *.pages.dev — so set the real domain before launch.
+SITE_URL = "https://perfectbite.co.ke"
+
 # Preview deployments inherit the same D1 binding and DEMO_MODE so the client
 # pitch URL and the main URL behave identically.

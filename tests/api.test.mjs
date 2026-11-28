@@ -693,6 +693,7 @@ describe('Paystack webhook', { skip: up ? false : 'no server' }, () => {
       { label: 'zero-ish', amount: 1 },
       { label: 'missing', amount: undefined },
       { label: 'short by 1 KSh', amount: (order.total - 1) * 100 },
+      { label: 'short by 1 minor unit', amount: order.total * 100 - 1 },
       { label: 'overpaid by 1 KSh', amount: (order.total + 1) * 100 }
     ];
 

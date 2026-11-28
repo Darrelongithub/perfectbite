@@ -141,15 +141,15 @@ function safeJson(s: string): { order_id?: string } | null {
 export async function verifyTransaction(
   env: Env,
   reference: string
-): Promise<{ ok: boolean; status: string; amount: number; orderId: string | null }> {
+): Promise<{ ok: boolean; status: string; amountMinor: number; currency: string; orderId: string | null }> {
   const secret = env.PAYSTACK_SECRET_KEY;
-  if (!secret) return { ok: false, status: 'disabled', amount: 0, orderId: null };
+  if (!secret) return { ok: false, status: 'disabled', amountMinor: 0, currency: '', orderId: null };
   const res = await fetch(`${PAYSTACK_BASE}/transaction/verify/${encodeURIComponent(reference)}`, {
     headers: { authorization: `Bearer ${secret}` }
   });
   const body = (await res.json().catch(() => ({}))) as {
     status?: boolean;
-    data?: { status?: string; amount?: number; metadata?: { order_id?: string } | string };
+    data?: { status?: string; amount?: number; currency?: string; metadata?: { order_id?: string } | string };
   };
   const status = (body.data?.status ?? '').toLowerCase();
   const meta = body.data?.metadata;
@@ -158,7 +158,8 @@ export async function verifyTransaction(
   return {
     ok: Boolean(body.status),
     status,
-    amount: Math.round((body.data?.amount ?? 0) / 100),
+    amountMinor: Number(body.data?.amount ?? 0),
+    currency: String(body.data?.currency ?? '').toUpperCase(),
     orderId: orderId ? String(orderId).toUpperCase() : null
   };
 }

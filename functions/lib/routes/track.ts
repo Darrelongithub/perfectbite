@@ -187,8 +187,11 @@ const payVerify: Handler = async ctx => {
   if (!verified.ok || verified.status !== 'success') {
     return ok({ status: order.status, verified: false, message: 'M-Pesa has not confirmed this payment yet.' }, { cacheSeconds: 0 });
   }
+  if (verified.currency !== 'KES') throw conflict('The payment currency does not match this order.');
   if (verified.orderId && verified.orderId !== order.id) throw conflict('That payment belongs to another order.');
-  if (verified.amount !== order.total) throw conflict('The amount paid does not match this order.');
+  if (!Number.isSafeInteger(verified.amountMinor) || verified.amountMinor !== order.total * 100) {
+    throw conflict('The amount paid does not match this order.');
+  }
 
   const paid = await markPaid(ctx.env, order.id, {
     receipt: reference.toUpperCase().slice(0, 40),
@@ -285,10 +288,14 @@ const webhook: Handler = async ({ request, env }) => {
    * as "skip the check": that would let a signed event for KSh 1 pay a KSh 2,550
    * order. Anything we cannot verify is refused and left for Paystack to retry.
    */
-  const amountKsh = Math.round(Number(event.data?.amount ?? 0) / 100);
-  if (!Number.isInteger(amountKsh) || amountKsh <= 0) {
+  const amountMinor = Number(event.data?.amount ?? 0);
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
     console.error('paystack webhook without a usable amount', targetId, event.data?.amount);
     return json({ ok: false, error: 'Missing amount.' }, { status: 400, cacheSeconds: 0 });
+  }
+  if (amountMinor !== order.total * 100) {
+    console.error('paystack webhook amount mismatch', targetId, amountMinor, order.total * 100);
+    return json({ ok: false, error: 'Amount mismatch.' }, { status: 409, cacheSeconds: 0 });
   }
 
   try {
@@ -297,7 +304,7 @@ const webhook: Handler = async ({ request, env }) => {
       source: 'paystack_webhook',
       reference,
       actor: { type: 'system', name: 'Paystack' },
-      expectedTotal: amountKsh
+      expectedTotal: order.total
     });
   } catch (e) {
     // Duplicate delivery is idempotent and fine. An amount mismatch must NOT be
@@ -308,7 +315,7 @@ const webhook: Handler = async ({ request, env }) => {
       return json({ ok: true, ignored: true, reason: 'duplicate' }, { cacheSeconds: 0 });
     }
     if (/amount paid does not match/i.test(msg)) {
-      console.error('paystack webhook amount mismatch', targetId, amountKsh, order.total);
+      console.error('paystack webhook amount mismatch after precheck', targetId, order.total);
       return json({ ok: false, error: 'Amount mismatch.' }, { status: 409, cacheSeconds: 0 });
     }
     console.error('paystack webhook failed', targetId, msg);

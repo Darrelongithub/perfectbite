@@ -47,8 +47,8 @@ export function renderDemoBar(route) {
       <a href="/" ${here === 'home' ? 'aria-current="page"' : ''}>Storefront</a>
       <a href="/order" ${here === 'order' ? 'aria-current="page"' : ''}>Fast order</a>
       <a href="/track/PB-1042?t=demo-token-1042" ${here === 'track' ? 'aria-current="page"' : ''}>Live tracker</a>
-      <a href="/staff" ${here === 'kitchen' ? 'aria-current="page"' : ''}>Kitchen (1111)</a>
-      <a href="/admin" ${here === 'admin' ? 'aria-current="page"' : ''}>Owner (2540)</a>
+      <a href="/staff" ${here === 'kitchen' ? 'aria-current="page"' : ''}>Staff order desk</a>
+      <a href="/admin" ${here === 'admin' ? 'aria-current="page"' : ''}>Admin console</a>
       <button type="button" data-act="demo-reset">Reset demo data</button>
     </nav>
   </div>`;
@@ -154,7 +154,7 @@ export function renderFooter(route) {
       <li><a href="/about">About</a></li>
       <li><a href="/faq">FAQ</a></li>
       <li><a href="/contact">Contact</a></li>
-      <li><a href="/staff">Staff sign in</a></li>
+      <li><a href="/staff">Owner &amp; staff sign in</a></li>
     </ul></div>
     <div><h4>Find us</h4><ul>
       ${SOCIAL.map(([n, h, u]) => `<li><a href="${u}" target="_blank" rel="noopener">${n} ${h}</a></li>`).join('')}

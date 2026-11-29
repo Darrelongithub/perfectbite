@@ -520,11 +520,14 @@ describe('roles stay in their lane', () => {
     assert.equal(res.status, 200);
     const board = res.data;
     const serialised = JSON.stringify(board);
-    for (const forbidden of ['pin_hash', 'coupon', 'utm_source', 'revenue', 'discount', 'lead']) {
+    // Full ticket detail is expected (prices, totals, discount line), but the
+    // board still never carries revenue aggregates, the product catalogue,
+    // coupon listings or credential material.
+    for (const forbidden of ['pin_hash', 'pin_salt', 'coupon', 'utm_source', 'revenue', 'leads', 'products']) {
       assert.equal(serialised.includes(forbidden), false, `the board leaks ${forbidden}`);
     }
-    /* Shaped deliberately: a ticket has a total and items, not a profit line. */
     assert.ok(Array.isArray(board.orders));
+    assert.ok(board.orders[0].items[0].price >= 1, 'staff need item prices to hand over an order');
   });
 
   test('pausing a staff member ends their existing session immediately', async () => {
@@ -900,10 +903,10 @@ describe('the client does not accumulate work it never stops', () => {
       assert.equal(doc.size + win.size, 0, 'the tracker poller leaked a listener');
 
       for (let i = 0; i < 5; i++) {
-        staff.startKitchenPolling(async () => ({ serverTime: 1, orders: [] }), () => {});
-        staff.stopKitchenPolling();
+        staff.startStaffPolling(async () => ({ serverTime: 1, orders: [] }), () => {});
+        staff.stopStaffPolling();
       }
-      assert.equal(doc.size + win.size, 0, 'the kitchen poller leaked a listener');
+      assert.equal(doc.size + win.size, 0, 'the staff poller leaked a listener');
     } finally {
       Object.assign(globalThis, saved);
     }

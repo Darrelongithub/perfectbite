@@ -3,6 +3,7 @@
  * (`/about`, `/faq`, `/contact`, 404).
  */
 import { DEFAULT_FAQ } from '../seo-copy.js';
+import { pricingTokens, resolveFaq } from '../pricing.js';
 import { state, ksh, plural } from '../store.js';
 import { esc, btn, field, qtyBox } from '../ui.js';
 import { SOCIAL } from './chrome.js';
@@ -42,7 +43,12 @@ export const flavourPills = (list) =>
     .join('');
 
 export const faqList = () =>
-  `<div class="faq">${DEFAULT_FAQ.map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('')}</div>`;
+  `<div class="faq">${resolveFaq(
+    DEFAULT_FAQ,
+    pricingTokens(state.boot?.products ?? [], state.boot?.areas ?? []),
+  )
+    .map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`)
+    .join('')}</div>`;
 
 /** 2-tap chooser: who is eating, then flavour mood. */
 export function chooser() {

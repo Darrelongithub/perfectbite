@@ -47,6 +47,7 @@ export const state = {
   access: read(KEY.access, {}),
   staff: null,
   owner: false,
+  ownerName: null,
   ownerConfigured: true,
   sound: false,
   fresh: new Set(),

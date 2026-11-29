@@ -2,7 +2,7 @@
  * Web Crypto only: no dependencies, no Node built-ins, works in the Workers
  * runtime and in `node --test` (globalThis.crypto is the same Web Crypto API).
  */
-import type { Env, OwnerCredentialRow, Role, SessionPayload } from './types';
+import type { AccountRole, Env, OwnerCredentialRow, Role, SessionPayload } from './types';
 import { ApiError, conflict, unauthorized } from './http';
 
 const enc = new TextEncoder();
@@ -164,6 +164,168 @@ export function ownerPinProblem(pin: unknown): string | null {
   if (!s) return 'Enter a PIN.';
   if (!/^\S{4,32}$/.test(s)) return 'PIN must be 4 to 32 characters with no spaces.';
   return null;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Unified Owner / Staff accounts (migration 0007)                            */
+/* ------------------------------------------------------------------------- */
+
+export const DEFAULT_ADMIN_USERNAME = 'admin';
+export const DEFAULT_ADMIN_PASSWORD = '0000';
+export const DEFAULT_ADMIN_SALT = 'a1b2c3d4e5f60708';
+export const DEFAULT_ADMIN_HASH =
+  'fb10b24cb214094ca9a0565acfa2c285b8fe22b37969d332119b2f85824ef793';
+
+export function usernameProblem(username: unknown): string | null {
+  const s = typeof username === 'string' ? username.trim() : '';
+  if (!s) return 'Enter a username.';
+  if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(s)) {
+    return 'Username must be 3 to 32 letters, numbers, dots, dashes or underscores.';
+  }
+  if (s.toLowerCase() === 'owner') return 'That username is reserved. Choose another.';
+  return null;
+}
+
+export function accountPasswordProblem(password: unknown): string | null {
+  const s = typeof password === 'string' ? password : '';
+  if (!s) return 'Enter a password or PIN.';
+  if (!/^\S{4,32}$/.test(s)) return 'Password must be 4 to 32 characters with no spaces.';
+  return null;
+}
+
+export interface AccountRowFull {
+  id: string;
+  name: string;
+  role: Role;
+  username: string | null;
+  account_role: AccountRole;
+  pin_hash: string;
+  pin_salt: string;
+  active: number;
+  revoked: number;
+  last_login: number | null;
+  created_at: number;
+  session_epoch: number;
+}
+
+const ACCOUNT_COLS =
+  'id, name, role, username, account_role, pin_hash, pin_salt, active, revoked, last_login, created_at, session_epoch';
+
+function normaliseAccountRow(row: Record<string, unknown> | null): AccountRowFull | null {
+  if (!row) return null;
+  const role = String(row.role ?? 'Staff');
+  const accountRole: AccountRole =
+    String(row.account_role ?? '').toLowerCase() === 'admin' || role === 'Admin'
+      ? 'admin'
+      : 'staff';
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    role: role as Role,
+    username: row.username ? String(row.username) : null,
+    account_role: accountRole,
+    pin_hash: String(row.pin_hash ?? ''),
+    pin_salt: String(row.pin_salt ?? ''),
+    active: Number(row.active ?? 1),
+    revoked: Number(row.revoked ?? 0),
+    last_login: row.last_login ? Number(row.last_login) : null,
+    created_at: Number(row.created_at ?? 0),
+    session_epoch: Number(row.session_epoch ?? 0),
+  };
+}
+
+/**
+ * Guarantees the default administrator (`admin` / `0000`) exists. Idempotent:
+ * it only inserts when no `admin` account is present, so a changed password
+ * is never overwritten. Safe to call on every login — one indexed lookup.
+ * Returns null when the accounts schema has not been migrated yet.
+ */
+export async function ensureDefaultAdmin(env: Env): Promise<AccountRowFull | null> {
+  try {
+    const existing = await env.DB.prepare(
+      `SELECT ${ACCOUNT_COLS} FROM staff WHERE username = ? COLLATE NOCASE OR id = ? LIMIT 1`,
+    )
+      .bind(DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_USERNAME)
+      .first<Record<string, unknown>>();
+    if (existing) return normaliseAccountRow(existing);
+
+    const { hash, salt } = await makePin(DEFAULT_ADMIN_PASSWORD);
+    // Prefer the migration's deterministic salt/hash when the table is fresh;
+    // a random salt is equally valid — only the stored pair matters.
+    const useSalt = salt || DEFAULT_ADMIN_SALT;
+    const useHash = useSalt === DEFAULT_ADMIN_SALT ? DEFAULT_ADMIN_HASH : hash;
+    try {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO staff
+           (id, name, role, username, account_role, pin_hash, pin_salt, active, revoked, created_at, session_epoch)
+         VALUES (?, ?, 'Admin', ?, 'admin', ?, ?, 1, 0, ?, 1)`,
+      )
+        .bind('admin', 'Administrator', DEFAULT_ADMIN_USERNAME, useHash, useSalt, Date.now())
+        .run();
+    } catch {
+      // Pre-0007 schema (role CHECK without Admin): fall back to a legacy role
+      // value with account_role admin so the account still works.
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO staff
+           (id, name, role, pin_hash, pin_salt, active, revoked, created_at, session_epoch)
+         VALUES (?, ?, 'Kitchen', ?, ?, 1, 0, ?, 1)`,
+      )
+        .bind('admin', 'Administrator', useHash, useSalt, Date.now())
+        .run();
+    }
+    const created = await env.DB.prepare(
+      `SELECT ${ACCOUNT_COLS} FROM staff WHERE id = ?`,
+    )
+      .bind('admin')
+      .first<Record<string, unknown>>();
+    return normaliseAccountRow(created);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds an account by username, legacy staff id, or display name
+ * (case-insensitive). The unified sign-in accepts any of the three so
+ * existing kitchen logins keep working while new staff use usernames.
+ */
+export async function findAccount(
+  env: Env,
+  identifier: string,
+): Promise<AccountRowFull | null> {
+  const id = String(identifier ?? '').trim();
+  if (!id) return null;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT ${ACCOUNT_COLS} FROM staff
+        WHERE username = ? COLLATE NOCASE OR id = ? COLLATE NOCASE OR name = ? COLLATE NOCASE
+        LIMIT 1`,
+    )
+      .bind(id, id, id)
+      .first<Record<string, unknown>>();
+    return normaliseAccountRow(row);
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyAccountPassword(
+  row: AccountRowFull,
+  password: string,
+): Promise<boolean> {
+  if (!password || !row.pin_hash || !row.pin_salt) return false;
+  return safeEqual(await hashPin(row.pin_salt, password), row.pin_hash.toLowerCase());
+}
+
+export async function accountFingerprint(row: {
+  pin_hash: string;
+  session_epoch: number;
+}): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${row.pin_hash}:${row.session_epoch}`),
+  );
+  return b64urlBytes(new Uint8Array(digest));
 }
 
 /**
@@ -370,6 +532,8 @@ export interface StaffSession {
   staffId: string;
   name: string;
   role: Role;
+  username: string | null;
+  accountRole: AccountRole;
 }
 
 export async function staffFingerprint(row: {
@@ -385,35 +549,71 @@ export async function staffFingerprint(row: {
 
 export async function requireStaff(env: Env, request: Request): Promise<StaffSession> {
   const s = await readSession(env, COOKIE_STAFF, request);
-  if (!s || s.k !== 'staff' || !s.id) throw unauthorized('Sign in to the kitchen again.');
-  const row = await env.DB.prepare(
-    'SELECT id, name, role, active, revoked, pin_hash, session_epoch FROM staff WHERE id = ?',
-  )
-    .bind(s.id)
-    .first<{
-      id: string;
-      name: string;
-      role: Role;
-      active: number;
-      revoked: number;
-      pin_hash: string;
-      session_epoch: number;
-    }>();
+  if (!s || s.k !== 'staff' || !s.id) throw unauthorized('Sign in again.');
+  let row: AccountRowFull | null = null;
+  try {
+    const raw = await env.DB.prepare(
+      `SELECT ${ACCOUNT_COLS} FROM staff WHERE id = ?`,
+    )
+      .bind(s.id)
+      .first<Record<string, unknown>>();
+    row = normaliseAccountRow(raw);
+  } catch {
+    row = null;
+  }
   if (!row || !row.active || row.revoked) throw unauthorized('That login is no longer active.');
   if (!s.fp || !safeEqual(s.fp, await staffFingerprint(row))) {
     throw unauthorized('Sign in again. Your login changed.');
   }
-  return { staffId: row.id, name: row.name, role: row.role };
+  return {
+    staffId: row.id,
+    name: row.name,
+    role: row.role,
+    username: row.username,
+    accountRole: row.account_role,
+  };
 }
 
-export async function requireOwner(env: Env, request: Request): Promise<{ name: string }> {
+export async function requireOwner(
+  env: Env,
+  request: Request,
+): Promise<{ name: string; accountId?: string; username?: string }> {
   const s = await readSession(env, COOKIE_OWNER, request);
   if (!s || s.k !== 'owner') throw unauthorized('Sign in as the owner again.');
-  const fp = await ownerFingerprint(env);
-  if (!fp || !s.fp || !safeEqual(s.fp, fp)) {
-    throw unauthorized('Sign in as the owner again.');
+
+  // Legacy owner session (owner_credentials / OWNER_PIN_HASH / demo PIN).
+  if (s.id === 'owner') {
+    const fp = await ownerFingerprint(env);
+    if (!fp || !s.fp || !safeEqual(s.fp, fp)) {
+      throw unauthorized('Sign in as the owner again.');
+    }
+    return { name: s.name ?? 'Owner' };
   }
-  return { name: s.name ?? 'Owner' };
+
+  // Unified admin-account session (migration 0007): the cookie id is the
+  // staff-table id of an account with account_role = 'admin'.
+  let row: AccountRowFull | null = null;
+  try {
+    const raw = await env.DB.prepare(
+      `SELECT ${ACCOUNT_COLS} FROM staff WHERE id = ?`,
+    )
+      .bind(s.id)
+      .first<Record<string, unknown>>();
+    row = normaliseAccountRow(raw);
+  } catch {
+    row = null;
+  }
+  if (
+    row &&
+    row.account_role === 'admin' &&
+    row.active &&
+    !row.revoked &&
+    s.fp &&
+    safeEqual(s.fp, await accountFingerprint(row))
+  ) {
+    return { name: row.name, accountId: row.id, username: row.username ?? undefined };
+  }
+  throw unauthorized('Sign in as the owner again.');
 }
 
 export { COOKIE_OWNER, COOKIE_STAFF, SESSION_TTL };

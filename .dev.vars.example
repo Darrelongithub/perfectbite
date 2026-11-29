@@ -7,10 +7,10 @@
 # Required in all environments — there is no fallback default secret.
 SESSION_SECRET=
 
-# Optional salted SHA-256 hash of the owner PIN (`<saltHex>:<hashHex>`).
+# Legacy owner PIN (optional). The redesigned /admin console signs in with
+# accounts from the `staff` table instead — migration 0007 seeds admin / 0000.
+# Keep this only if an older automation still calls POST /api/admin/login.
 # Generate with:  npm run pin:hash -- <your-pin>
-# If left empty on a fresh database, visit /admin to create your owner PIN
-# through the one-time setup flow (stored salted + hashed in D1).
 OWNER_PIN_HASH=
 
 # Paystack secret key (sk_test_... or sk_live_...).

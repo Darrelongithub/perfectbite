@@ -55,10 +55,10 @@ INSERT OR REPLACE INTO coupons (code, kind, pct, amount, min_spend, expires_at, 
   ('NYAMA15', 'pct', 15, 0, 0, NULL, 1, NULL, 0, 1756000000000),
   ('EBENEZER20', 'pct', 20, 0, 0, NULL, 0, 200, 0, 1756000000000);
 
-INSERT OR REPLACE INTO staff (id, name, role, pin_hash, pin_salt, active, revoked, created_at) VALUES
-  ('s1', 'Cook A', 'Kitchen', '380e36ba489984e068ca35313628f86f780a9d7b4796ee1d6fa9715ecfdd951d', '9f2c41d1a7b3e650', 1, 0, 1756000000000),
-  ('s2', 'Packer B', 'Packing', '7739fd57c09712a33ac0537d76a7e702b24d24de5c88afe6fbf4c3b1756972dd', '3b8e05c7d2a91f46', 1, 0, 1756000000000),
-  ('s3', 'Dispatch C', 'Dispatch', '4121eb4fc73df0644075349ea654171fac660a6b443c9e1503f25da7d7347011', 'c71a6e93b408d25f', 1, 0, 1756000000000);
+INSERT OR REPLACE INTO staff (id, name, role, username, account_role, pin_hash, pin_salt, active, revoked, created_at) VALUES
+  ('s1', 'Cook A', 'Kitchen', 'cook', 'staff', '380e36ba489984e068ca35313628f86f780a9d7b4796ee1d6fa9715ecfdd951d', '9f2c41d1a7b3e650', 1, 0, 1756000000000),
+  ('s2', 'Packer B', 'Packing', 'packer', 'staff', '7739fd57c09712a33ac0537d76a7e702b24d24de5c88afe6fbf4c3b1756972dd', '3b8e05c7d2a91f46', 1, 0, 1756000000000),
+  ('s3', 'Dispatch C', 'Dispatch', 'dispatch', 'staff', '4121eb4fc73df0644075349ea654171fac660a6b443c9e1503f25da7d7347011', 'c71a6e93b408d25f', 1, 0, 1756000000000);
 
 INSERT OR REPLACE INTO settings (key, value, is_public, updated_at) VALUES
   ('whatsapp', '', 1, 1756000000000),

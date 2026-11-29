@@ -64,16 +64,19 @@ import {
 } from './views/shop.js';
 import { trackLookupView, trackerView, startPolling, stopPolling } from './views/track.js';
 import {
-  kitchenLoginView,
-  kitchenBoardView,
-  ownerLoginView,
+  loginView,
+  staffDashboardView,
+  staffOrderDialog,
   ownerShell,
-  startKitchenPolling,
-  stopKitchenPolling,
-  resetKitchenClock,
+  startStaffPolling,
+  stopStaffPolling,
+  resetBoardClock,
   soundEnabled,
   setSound,
   rememberBoard,
+  currentBoard,
+  setStaffFilter,
+  setStaffQuery,
 } from './views/staff.js';
 import {
   ownerToday,
@@ -88,6 +91,9 @@ import {
   ownerLeads,
   ownerAudit,
   ownerSettings,
+  ownerMpesa,
+  ownerPricing,
+  ownerStaffDialog,
 } from './views/admin.js';
 
 async function refreshPublicData() {
@@ -112,7 +118,6 @@ function pageTitle(r) {
 /* Boot                                                                       */
 /* -------------------------------------------------------------------------- */
 let staffSession = null;
-let kitchenRoster = [];
 let adminSessionChecked = false;
 
 async function boot() {
@@ -123,22 +128,16 @@ async function boot() {
 
   try {
     const tasks = [api.bootstrap()];
-    if (initialRoute.name === 'kitchen') {
-      tasks.push(api.staffSession().catch(() => ({ signedIn: false })));
-      tasks.push(api.staffRoster().catch(() => ({ staff: [] })));
-    } else if (initialRoute.name === 'admin') {
-      tasks.push(api.adminSession().catch(() => ({ signedIn: false, configured: true })));
+    if (initialRoute.name === 'kitchen' || initialRoute.name === 'admin') {
+      tasks.push(api.authSession().catch(() => ({ signedIn: false })));
     }
 
     const results = await Promise.all(tasks);
     state.boot = results[0];
-    if (initialRoute.name === 'kitchen') {
-      if (results[1]?.signedIn && results[1]?.staff) staffSession = results[1].staff;
-      kitchenRoster = results[2]?.staff ?? [];
-    } else if (initialRoute.name === 'admin') {
+    if (initialRoute.name === 'kitchen' || initialRoute.name === 'admin') {
+      const session = results[1] ?? { signedIn: false };
       adminSessionChecked = true;
-      state.owner = Boolean(results[1]?.signedIn);
-      state.ownerConfigured = results[1]?.configured !== false;
+      applySession(session);
     }
   } catch {
     document.getElementById('main').innerHTML = `<div class="wrap page">
@@ -163,6 +162,29 @@ async function boot() {
   navigate({ first: true });
 }
 
+/**
+ * Mirrors the server's answer into local state. The cookie is HttpOnly, so this
+ * is display state only — every API call re-checks the role on the server.
+ */
+function applySession(session) {
+  if (session?.signedIn && session.role === 'admin') {
+    state.owner = true;
+    state.ownerName = session.user?.name ?? 'Administrator';
+    staffSession = null;
+  } else if (session?.signedIn && session.role === 'staff') {
+    state.owner = false;
+    staffSession = {
+      id: session.user?.id,
+      name: session.user?.name,
+      username: session.user?.username,
+      role: session.user?.role,
+    };
+  } else {
+    state.owner = false;
+    staffSession = null;
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* Router                                                                     */
 /* -------------------------------------------------------------------------- */
@@ -179,7 +201,7 @@ function navigate({ first = false } = {}) {
   closeDialog();
   if (changed) state.errors = {};
   if (r.name !== 'track') stopPolling();
-  if (r.name !== 'kitchen') stopKitchenPolling();
+  if (r.name !== 'kitchen') stopStaffPolling();
 
   renderDemoBar(r);
   renderBanner(r.name === 'home' || r.name === 'landing' || r.name === 'product');
@@ -272,37 +294,38 @@ const errorPage = (err) => `<div class="wrap page"><h1>Something went wrong</h1>
   <a class="btn go" href="/">Back to the shop</a></div>`;
 
 /* -------------------------------------------------------------------------- */
-/* Kitchen                                                                    */
+/* Staff order desk                                                           */
 /* -------------------------------------------------------------------------- */
 function loadKitchen() {
   if (!staffSession) {
-    Promise.all([
-      api.staffSession().catch(() => ({ signedIn: false })),
-      kitchenRoster.length ? Promise.resolve({ staff: kitchenRoster }) : api.staffRoster().catch(() => ({ staff: [] })),
-    ]).then(([sess, ros]) => {
-      kitchenRoster = ros.staff ?? kitchenRoster;
-      if (sess?.signedIn && sess?.staff) {
-        staffSession = sess.staff;
-        if (currentRoute.name === 'kitchen') {
-          $('#main').innerHTML =
-            '<div class="dark-room"><div class="wrap page"><p class="muted">Loading the board…</p></div></div>';
-          afterKitchenRender();
-        }
-        return;
-      }
-      if (currentRoute.name === 'kitchen' && !staffSession) {
-        $('#main').innerHTML = kitchenLoginView(kitchenRoster);
-      }
-    });
-    return kitchenLoginView(kitchenRoster);
+    if (!adminSessionChecked) {
+      adminSessionChecked = true;
+      api
+        .authSession()
+        .then((session) => {
+          applySession(session);
+          if (staffSession && currentRoute.name === 'kitchen') {
+            resetBoardClock();
+            afterKitchenRender();
+          } else if (session?.role === 'admin' && currentRoute.name === 'kitchen') {
+            go('/admin');
+          }
+        })
+        .catch(() => {});
+    }
+    return loginView();
   }
-  return '<div class="dark-room"><div class="wrap page"><p class="muted">Loading the board…</p></div></div>';
+  return '<div class="dash-loading"><p class="muted">Loading your orders…</p></div>';
 }
 
 async function afterKitchenRender() {
   if (!staffSession) return;
-  resetKitchenClock();
-  startKitchenPolling(
+  if (staffSession.accountRole === 'admin') {
+    go('/admin');
+    return;
+  }
+  resetBoardClock();
+  startStaffPolling(
     (since) => api.staffBoard(since),
     (board) => {
       if (currentRoute.name !== 'kitchen') return;
@@ -312,21 +335,20 @@ async function afterKitchenRender() {
       if (hasNew && soundEnabled()) beep();
       for (const id of fresh) state.fresh.add(id);
       const main = $('#main');
-      if (main) main.innerHTML = kitchenBoardView(board);
-      afterKitchenRender._board = board;
+      if (main) main.innerHTML = staffDashboardView(board);
     },
     (err) => {
       if (err?.status === 401) {
         staffSession = null;
-        stopKitchenPolling();
-        toast('Signed out. Enter your PIN again.', 'err');
+        stopStaffPolling();
+        toast('Signed out. Sign in again.', 'err');
         render();
       }
     },
   );
 }
 
-const kitchenBoard = () => afterKitchenRender._board ?? null;
+const kitchenBoard = () => currentBoard();
 
 /* -------------------------------------------------------------------------- */
 /* Owner                                                                      */
@@ -340,22 +362,21 @@ function loadAdmin(tab) {
     if (!adminSessionChecked) {
       adminSessionChecked = true;
       api
-        .adminSession()
-        .then((sess) => {
-          state.ownerConfigured = sess?.configured !== false;
-          if (sess?.signedIn) {
-            state.owner = true;
-            if (currentRoute.name === 'admin') {
-              reRenderOwner();
-              afterAdminRender(currentRoute.arg ?? 'today');
-            }
+        .authSession()
+        .then((session) => {
+          applySession(session);
+          if (state.owner && currentRoute.name === 'admin') {
+            reRenderOwner();
+            afterAdminRender(currentRoute.arg ?? 'today');
+          } else if (staffSession && currentRoute.name === 'admin') {
+            go('/staff');
           } else if (currentRoute.name === 'admin') {
-            $('#main').innerHTML = ownerLoginView();
+            $('#main').innerHTML = loginView();
           }
         })
         .catch(() => {});
     }
-    return ownerLoginView();
+    return loginView();
   }
   const data = ownerTabData[tab];
   return ownerShell(
@@ -376,7 +397,11 @@ function renderOwnerTab(tab, data) {
     case 'delivery':
       return ownerDelivery(data.areas, data.coupons);
     case 'team':
-      return ownerTeam(data.staff, data.settings);
+      return ownerTeam(data.staff ?? data, data.settings);
+    case 'pricing':
+      return ownerPricing(data);
+    case 'mpesa':
+      return ownerMpesa(data);
     case 'campaign':
       return ownerCampaign(data);
     case 'reviews':
@@ -405,8 +430,10 @@ async function afterAdminRender(tab) {
   } catch (err) {
     if (err?.status === 401) {
       state.owner = false;
-      toast('Signed out. Enter the owner PIN again.', 'err');
+      toast('Signed out. Sign in again.', 'err');
       render();
+    } else {
+      toast(err?.message ?? 'Could not load that section.', 'err');
     }
   }
 }
@@ -446,6 +473,10 @@ async function fetchOwnerTab(tab) {
       const [staff, settings] = await Promise.all([api.adminStaff(), api.adminSettings()]);
       return { staff, settings };
     }
+    case 'pricing':
+      return api.adminPricing();
+    case 'mpesa':
+      return api.adminMpesa();
     case 'campaign':
       return api.adminSettings();
     case 'reviews':
@@ -467,6 +498,22 @@ async function fetchOwnerTab(tab) {
     default:
       return api.adminOverview();
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Auth                                                                       */
+/* -------------------------------------------------------------------------- */
+async function signOut() {
+  await api.authLogout().catch(() => {});
+  staffSession = null;
+  state.owner = false;
+  state.ownerName = null;
+  ownerTabData = {};
+  adminSessionChecked = true;
+  stopStaffPolling();
+  resetBoardClock();
+  render();
+  toast('Signed out.');
 }
 
 /* -------------------------------------------------------------------------- */
@@ -942,54 +989,81 @@ const ACT = {
     if (missed) toast('Some items are sold out and were left off.', 'err');
   },
 
-  /* kitchen */
-  'kitchen-sound': () => {
+  /* auth + staff order desk */
+  'auth-signout': () => signOut(),
+  'staff-sound': () => {
     setSound(!soundEnabled());
     if (soundEnabled()) beep();
     const board = kitchenBoard();
-    if (board) $('#main').innerHTML = kitchenBoardView(board);
+    if (board) $('#main').innerHTML = staffDashboardView(board);
   },
-  'kitchen-print': () => window.print(),
-  'kitchen-signout': async () => {
-    await api.staffLogout().catch(() => {});
-    staffSession = null;
-    stopKitchenPolling();
-    resetKitchenClock();
-    render();
-    toast('Signed out.');
-  },
-  'kitchen-advance': async (arg) => {
-    const [id, to] = String(arg ?? '').split('|');
-    const extra = {};
-    if (Number(to) === 4) {
-      extra.riderName = val(`rn-${id}`);
-      extra.riderPhone = val(`rp-${id}`);
-    }
+  'staff-refresh': async () => {
     try {
-      const res = await api.staffAdvance(id, Number(to), extra);
-      toast(res.message ?? 'Ticket moved.');
-      state.fresh.delete(id);
-      delete state.drafts[`rn-${id}`];
-      delete state.drafts[`rp-${id}`];
-      state.errors = {};
-      await refreshKitchen();
+      const board = await api.staffBoard(0);
+      rememberBoard(board);
+      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
+      toast('Orders refreshed.');
     } catch (err) {
-      state.errors = err.fields ?? {};
       toast(err.message, 'err');
-      const board = kitchenBoard();
-      if (board) $('#main').innerHTML = kitchenBoardView(board);
-      focusFirstError();
     }
   },
+  'staff-filter': (key) => {
+    setStaffFilter(key);
+    const board = kitchenBoard();
+    if (board) $('#main').innerHTML = staffDashboardView(board);
+  },
+  'staff-open': async (id) => {
+    try {
+      const detail = await api.staffOrder(id);
+      openDialog('mid', staffOrderDialog(detail), `Order ${id}`);
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  },
+  'staff-status': async (arg) => {
+    const [id, status] = String(arg ?? '').split('|');
+    try {
+      await api.staffSetStatus(id, status);
+      toast(`Order ${id} updated.`);
+      closeDialog();
+      const board = await api.staffBoard(0);
+      rememberBoard(board);
+      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  },
+  'dash-menu': () => document.querySelector('.dash-side')?.classList.toggle('is-open'),
 
   /* owner */
   'owner-refresh': () => afterAdminRender(currentRoute.arg ?? 'today'),
-  'owner-signout': async () => {
-    await api.adminLogout().catch(() => {});
-    state.owner = false;
-    ownerTabData = {};
-    render();
-    toast('Signed out.');
+  'owner-status': async (arg) => {
+    const [id, status] = String(arg ?? '').split('|');
+    try {
+      await api.adminSetOrderStatus(id, status);
+      toast(`Order ${id} updated.`);
+      await afterAdminRender('orders');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  },
+  'owner-orders-filter': async (status) => {
+    state.adminFilter.ordersStatus = status || '';
+    state.adminFilter.ordersPage = 1;
+    await afterAdminRender('orders');
+  },
+  'owner-staff-edit': (id) => {
+    const account = (ownerTabData.team?.staff?.staff ?? []).find((s) => s.id === id);
+    if (!account) return;
+    openDialog('mid', ownerStaffDialog(account), `Edit ${account.name}`);
+  },
+  'owner-mpesa-test': async () => {
+    try {
+      const res = await api.adminMpesaTest();
+      toast(res.message);
+    } catch (err) {
+      toast(err.message, 'err');
+    }
   },
   'owner-stock': async (id) => {
     const product = (ownerTabData.menu?.products ?? []).find((p) => p.id === id);
@@ -1044,15 +1118,17 @@ const ACT = {
     await afterAdminRender('team');
   },
   'owner-staff-pin': (id) => {
+    const person = (ownerTabData.team?.staff?.staff ?? []).find((s) => s.id === id);
     openDialog(
       'mid',
-      `<h2 style="font-size:30px">Set a new PIN</h2>
-       <form class="stack" data-form="staffpin" data-id="${esc(id)}" novalidate style="align-items:stretch;margin-top:14px">
-         <div class="f"><label for="i-newpin">New 4-digit PIN</label>
-           <input id="i-newpin" data-bind="newpin" type="password" inputmode="numeric" maxlength="4" autocomplete="off"></div>
-         <div class="row">${btn('owner-pin-save', 'Save PIN', 'go', id)}${btn('close', 'Cancel', 'line')}</div>
+      `<h2 style="font-size:30px">Reset ${esc(person?.name ?? 'account')}’s password</h2>
+       <p class="muted small" style="margin-block:8px 14px">Any open session for this account ends immediately. Passwords are stored only as salted hashes.</p>
+       <form class="stack" data-form="staffpin" data-id="${esc(id)}" novalidate style="align-items:stretch">
+         <div class="f"><label for="i-newpin">New password or PIN (4–32 characters)</label>
+           <input id="i-newpin" data-bind="newpin" type="password" maxlength="32" autocomplete="new-password"></div>
+         <div class="row">${btn('owner-pin-save', 'Save password', 'go', id)}${btn('close', 'Cancel', 'line')}</div>
        </form>`,
-      'Set a new PIN',
+      'Reset password',
     );
   },
   'owner-pin-save': () => {
@@ -1062,17 +1138,17 @@ const ACT = {
     const person = (ownerTabData.team?.staff?.staff ?? []).find((s) => s.id === id);
     openDialog(
       'mid',
-      `<h2 style="font-size:30px">Revoke ${esc(person?.name ?? 'this login')}?</h2>
-       <p style="margin-block:14px 22px">Their PIN and active sessions stop working immediately. Past actions stay in the audit log.</p>
-       <div class="row">${btn('owner-staff-revoke-yes', 'Revoke login', 'go', id)}${btn('close', 'Keep login', 'line')}</div>`,
-      'Revoke login',
+      `<h2 style="font-size:30px">Delete ${esc(person?.name ?? 'this account')}?</h2>
+       <p style="margin-block:14px 22px">Their password and any open session stop working immediately. Past actions stay in the audit log.</p>
+       <div class="row">${btn('owner-staff-revoke-yes', 'Delete account', 'go', id)}${btn('close', 'Keep account', 'line')}</div>`,
+      'Delete account',
     );
   },
   'owner-staff-revoke-yes': async (id) => {
     await api.adminRevokeStaff(id);
     closeDialog();
     await afterAdminRender('team');
-    toast('Login revoked.');
+    toast('Account deleted.');
   },
   'owner-offline': async () => {
     const offline = !(ownerTabData.team?.settings?.offline === true);
@@ -1244,8 +1320,7 @@ async function refreshTracker(id) {
 async function refreshKitchen() {
   const board = await api.staffBoard(0);
   rememberBoard(board);
-  afterKitchenRender._board = board;
-  if (currentRoute.name === 'kitchen') $('#main').innerHTML = kitchenBoardView(board);
+  if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
 }
 
 async function submitReview(form) {
@@ -1491,60 +1566,198 @@ const FORM = {
     }
   },
 
-  async staff() {
-    const staffId = val('s-who', kitchenRoster[0]?.id ?? '');
-    const pin = val('s-pin');
-    try {
-      const res = await api.staffLogin(staffId, pin);
-      staffSession = res.staff;
-      state.errors = {};
-      delete state.drafts['s-pin'];
-      render();
-      toast(`Signed in as ${res.staff.name}.`);
-    } catch (err) {
-      state.errors = err.fields ?? { 's-pin': err.message };
-      $('#main').innerHTML = kitchenLoginView(kitchenRoster, err.message);
-      focusFirstError();
-    }
-  },
-
-  async ownersetup() {
-    const pin = val('os-pin');
-    const pin2 = val('os-pin2');
+  async login() {
+    const username = val('auth-username');
+    const password = val('auth-password');
     state.errors = {};
-    if (pin !== pin2) {
-      state.errors['os-pin2'] = 'Both PIN entries must match.';
-      $('#main').innerHTML = ownerLoginView('Both PIN entries must match.');
+    if (!username) {
+      state.errors['auth-username'] = 'Enter your username.';
+      $('#main').innerHTML = loginView();
+      focusFirstError();
+      return;
+    }
+    if (!password) {
+      state.errors['auth-password'] = 'Enter your password or PIN.';
+      $('#main').innerHTML = loginView();
       focusFirstError();
       return;
     }
     try {
-      await api.adminSetup(pin, pin2);
-      state.owner = true;
-      state.ownerConfigured = true;
-      delete state.drafts['os-pin'];
-      delete state.drafts['os-pin2'];
-      render();
-      afterAdminRender(currentRoute.arg ?? 'today');
-      toast('Owner PIN set. Welcome to the control centre.');
+      const res = await api.authLogin(username, password);
+      delete state.drafts['auth-username'];
+      delete state.drafts['auth-password'];
+      state.errors = {};
+      adminSessionChecked = true;
+      if (res.role === 'admin') {
+        state.owner = true;
+        state.ownerName = res.user?.name ?? 'Administrator';
+        staffSession = null;
+        go('/admin/today');
+        afterAdminRender('today');
+        toast(`Signed in as ${res.user?.name ?? 'Administrator'}.`);
+      } else {
+        state.owner = false;
+        staffSession = res.user;
+        go('/staff');
+        resetBoardClock();
+        render();
+        toast(`Signed in as ${res.user?.name ?? 'staff'}.`);
+      }
     } catch (err) {
-      state.errors = err.fields ?? { 'os-pin': err.message };
-      $('#main').innerHTML = ownerLoginView(err.message);
+      state.errors = err.fields ?? { 'auth-password': err.message };
+      $('#main').innerHTML = loginView(err.message);
       focusFirstError();
     }
   },
 
-  async owner() {
+  async staffsearch(form) {
+    const q = form.querySelector('[data-bind=staffQuery]')?.value ?? '';
+    setStaffQuery(q);
+    const board = kitchenBoard();
+    if (board) {
+      $('#main').innerHTML = staffDashboardView(board);
+      const input = $('#main [data-bind=staffQuery]');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    }
+  },
+
+  async staffstatus(form) {
+    const id = form.dataset.id;
+    const status = val(`st-${id}`);
+    const extra = {
+      riderName: val(`rn-${id}`),
+      riderPhone: val(`rp-${id}`),
+      reason: val(`cr-${id}`),
+    };
     try {
-      await api.adminLogin(val('o-pin'));
-      state.owner = true;
+      const res = await api.staffSetStatus(id, status, extra);
       state.errors = {};
-      delete state.drafts['o-pin'];
-      render();
-      afterAdminRender(currentRoute.arg ?? 'today');
+      closeDialog();
+      toast(res.message ?? `Order ${id} updated.`);
+      const board = await api.staffBoard(0);
+      rememberBoard(board);
+      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
     } catch (err) {
-      state.errors = err.fields ?? { 'o-pin': err.message };
-      $('#main').innerHTML = ownerLoginView(err.message);
+      state.errors = err.fields ?? {};
+      toast(err.message, 'err');
+      focusFirstError();
+    }
+  },
+
+  async ownerstatus(form) {
+    const id = form.dataset.id;
+    const extra = {
+      riderName: val('ost-rider'),
+      riderPhone: val('ost-rider-phone'),
+      reason: val('ost-reason'),
+    };
+    try {
+      const res = await api.adminSetOrderStatus(id, val('ost-status'), extra);
+      state.errors = {};
+      closeDialog();
+      toast(res.message ?? `Order ${id} updated.`);
+      await afterAdminRender('orders');
+    } catch (err) {
+      state.errors = err.fields ?? {};
+      toast(err.message, 'err');
+      focusFirstError();
+    }
+  },
+
+  async staffedit(form) {
+    const id = form.dataset.id;
+    try {
+      await api.adminUpdateStaff(id, {
+        name: val('se-name'),
+        username: val('se-username'),
+        accountRole: val('se-role', 'staff'),
+      });
+      state.errors = {};
+      closeDialog();
+      toast('Account saved.');
+      await afterAdminRender('team');
+    } catch (err) {
+      state.errors = err.fields ?? {};
+      toast(err.message, 'err');
+      focusFirstError();
+    }
+  },
+
+  async pricing(form) {
+    const data = ownerTabData.pricing ?? {};
+    const read = (key, fallback) => {
+      const el = form.querySelector(`[data-bind="${key}"]`);
+      const raw = el ? el.value : fallback;
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    try {
+      const res = await api.adminSavePricing({
+        prices: (data.products ?? []).map((p) => ({ id: p.id, price: read(`price-${p.id}`, p.price) })),
+        fees: (data.areas ?? []).map((a) => ({ id: a.id, fee: read(`fee-${a.id}`, a.fee) })),
+        coupons: (data.coupons ?? []).map((c) => {
+          const kindEl = form.querySelector(`[data-bind="ck-${c.id}"]`);
+          const kind = kindEl ? kindEl.value : c.kind;
+          const value = read(`cv-${c.id}`, c.kind === 'pct' ? c.pct : c.amount);
+          return {
+            id: c.id,
+            kind,
+            pct: kind === 'pct' ? value : 0,
+            amount: kind === 'fixed' ? value : 0,
+            minSpend: read(`cm-${c.id}`, c.minSpend ?? 0),
+          };
+        }),
+      });
+      state.errors = {};
+      await refreshPublicData();
+      toast(res.message ?? 'Pricing saved.');
+      await afterAdminRender('pricing');
+    } catch (err) {
+      state.errors = err.fields ?? {};
+      toast(err.message, 'err');
+      focusFirstError();
+    }
+  },
+
+  async mpesa() {
+    try {
+      const offline = $('#main [data-bind=k-offline]')?.checked === true;
+      await api.adminSaveSettings({
+        mpesaTill: val('k-till'),
+        mpesaPaybill: val('k-paybill'),
+        mpesaAccount: val('k-account'),
+        paystackPublicKey: val('k-pk'),
+        mpesaInstructions: val('k-instructions'),
+        offline,
+      });
+      state.errors = {};
+      await refreshPublicData();
+      toast('M-Pesa settings saved.');
+      await afterAdminRender('mpesa');
+    } catch (err) {
+      state.errors = err.fields ?? {};
+      toast(err.message, 'err');
+      reRenderOwner();
+      focusFirstError();
+    }
+  },
+
+  async deliverytimes() {
+    try {
+      await api.adminSaveSettings({
+        expectedMinutes: Number(val('k-expected')),
+        overdueMinutes: Number(val('k-overdue')),
+      });
+      state.errors = {};
+      toast('Order timing saved.');
+      await afterAdminRender('settings');
+    } catch (err) {
+      state.errors = err.fields ?? {};
+      toast(err.message, 'err');
+      reRenderOwner();
       focusFirstError();
     }
   },
@@ -1739,11 +1952,15 @@ const FORM = {
 
   async newstaff() {
     try {
-      await api.adminCreateStaff(val('ns-name'), val('ns-role', 'Kitchen'), val('ns-pin'));
-      delete state.drafts['ns-name'];
-      delete state.drafts['ns-pin'];
+      await api.adminCreateStaff({
+        name: val('ns-name'),
+        username: val('ns-username'),
+        password: val('ns-password'),
+        accountRole: val('ns-role', 'staff'),
+      });
+      ['ns-name', 'ns-username', 'ns-password'].forEach((k) => delete state.drafts[k]);
       state.errors = {};
-      toast('Login created.');
+      toast('Account created.');
       await afterAdminRender('team');
     } catch (err) {
       state.errors = err.fields ?? {};
@@ -1756,10 +1973,10 @@ const FORM = {
   async staffpin(form) {
     const id = form.dataset.id;
     try {
-      await api.adminUpdateStaff(id, { pin: val('newpin') });
+      await api.adminUpdateStaff(id, { password: val('newpin') });
       delete state.drafts.newpin;
       closeDialog();
-      toast('PIN updated.');
+      toast('Password reset. Their open sessions have ended.');
       await afterAdminRender('team');
     } catch (err) {
       toast(err.message, 'err');
@@ -1771,14 +1988,11 @@ const FORM = {
       await api.adminSaveSettings({
         whatsapp: val('k-whatsapp'),
         phone: val('k-phone'),
-        mpesaTill: val('k-till'),
-        mpesaPaybill: val('k-paybill'),
-        mpesaAccount: val('k-account'),
         deliveryNote: val('k-delivery-note'),
       });
       state.errors = {};
       await refreshPublicData();
-      toast('Contact & payment details saved.');
+      toast('Contact details saved.');
       renderFooter(currentRoute);
       await afterAdminRender('settings');
     } catch (err) {

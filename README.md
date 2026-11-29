@@ -25,12 +25,16 @@ run end-to-end from a phone.
   directly if a webhook lags, and lets a buyer submit a manual M-Pesa receipt
   claim for owner verification if STK Push times out.
 - **Unified Owner & Staff accounts (`/admin`, `/staff`).** Username + password
-  sign-in (`/api/auth/*`) for both roles. The default administrator (`admin` /
-  `0000`) is seeded by migration `0007` and should be rotated immediately in
-  production. Admins get the full operations console; staff get a dedicated
-  order desk. Role cookies (`pb_owner`, `pb_staff`) are strictly isolated in
-  every API handler, and password resets or account disables revoke active
-  sessions immediately via `session_epoch`.
+  sign-in (`/api/auth/*`) for both roles. Production never seeds or accepts
+  default credentials (`admin` / `0000`) and fails closed (`503`) until a real
+  owner account is provisioned via `npm run owner:provision` (or
+  `OWNER_USERNAME` + `OWNER_PASSWORD_HASH` secrets); upgrade migration
+  `0008_remove_default_admin.sql` purges legacy default accounts on existing
+  databases. Demo fixtures work exclusively in isolated demo mode
+  (`ENVIRONMENT=demo` + `DEMO_MODE=true`). Admins get the full operations
+  console; staff get a dedicated order desk. Role cookies (`pb_owner`,
+  `pb_staff`) are strictly isolated in every API handler, and password resets
+  or account disables revoke active sessions immediately via `session_epoch`.
 - **Single-source pricing & settings.** Menu prices and delivery/pickup zone
   fees live in **`/admin/pricing`**; order turnaround target (`expectedMinutes`),
   contact channels, manual receipt toggle, and JSON backup live in
@@ -54,8 +58,9 @@ run end-to-end from a phone.
 nvm use                  # Node >= 22.12.0
 npm install
 
-# Local clean production-seed DB:
+# Local clean production-seed DB + provision a local owner account:
 npm run db:local
+npm run owner:provision -- --username pb_owner --password "ChangeMe#Local2026!"
 
 # Build & serve locally on http://localhost:8788
 npm run preview
@@ -105,12 +110,12 @@ functions/                  Cloudflare Pages Functions backend (TypeScript)
   lib/routes/               auth, public, track, staff, admin, media
 
 migrations/
-  0001_init.sql .. 0007_owner_staff_accounts.sql   non-destructive D1 schema migrations
-  seeds/0002_prod_seed.sql                         clean production catalog (0 orders)
-  seeds/0002_demo_seed.sql                         local test fixture dataset
+  0001_init.sql .. 0008_remove_default_admin.sql   non-destructive D1 schema & security migrations
+  seeds/0002_prod_seed.sql                         clean production catalog (0 orders, 0 accounts)
+  seeds/0002_demo_seed.sql                         isolated demo test fixture dataset
 
 public/                     fonts, images, _headers (CSP), _redirects, robots.txt
-tools/                      build, db-local, db-backup, preflight, test, test-production
+tools/                      build, db-local, db-backup, preflight, provision-owner, test, test-production
 tests/                      api, seo, ui-render, production-readiness, audit
 ```
 
@@ -128,3 +133,4 @@ tests/                      api, seo, ui-render, production-readiness, audit
 | Owner & staff password reset, disable or delete immediately invalidates existing session cookies | `tests/audit.test.mjs`, `tests/api.test.mjs`, `tools/test-production.mjs` |
 | Staff (`pb_staff`) cannot reach any `/api/admin/*` endpoint, and owner (`pb_owner`) is isolated from `/api/staff/*` | `tests/api.test.mjs`, `tests/audit.test.mjs` |
 | Central pricing save updates bootstrap/checkout/new orders while preserving historical order snapshots | `tests/api.test.mjs` |
+| Production rejects `admin` / `0000`, fails closed when owner is unprovisioned, and `0008` purges legacy defaults | `tools/test-production.mjs`, `tests/production-readiness.test.mjs` |

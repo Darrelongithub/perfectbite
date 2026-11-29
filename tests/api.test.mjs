@@ -847,7 +847,7 @@ after(() => {
 /* Owner / Staff accounts                                                     */
 /* -------------------------------------------------------------------------- */
 describe('owner & staff accounts', { skip: up ? false : 'no server' }, () => {
-  test('the default administrator signs in with admin / 0000', async () => {
+  test('the isolated demo administrator signs in with admin / 0000 when ENVIRONMENT=demo and DEMO_MODE=true', async () => {
     const jarA = jar();
     const res = await call('POST', '/api/auth/login', {
       body: { username: 'admin', password: '0000' },

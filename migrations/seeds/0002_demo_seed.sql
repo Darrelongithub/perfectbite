@@ -1,6 +1,8 @@
--- Perfect Bite 254 — Local test fixture seed (`tools/db-local.mjs --reset --demo`)
--- Seeds catalogue, Nairobi delivery areas, test staff accounts, and sample orders PB-1033..PB-1042.
--- Production always uses `migrations/seeds/0002_prod_seed.sql`.
+-- Perfect Bite 254 — Isolated demo/test fixture seed (`tools/db-local.mjs --reset --demo`)
+-- Seeds catalogue, Nairobi delivery areas, demo accounts (admin/0000, cook/1111, packer/2222,
+-- dispatch/3333), and sample orders PB-1033..PB-1042.
+-- Production always uses `migrations/seeds/0002_prod_seed.sql`. Runtime auth rejects every
+-- demo credential below unless BOTH ENVIRONMENT="demo" AND DEMO_MODE="true".
 
 INSERT OR REPLACE INTO products (id, name, short, meat, price, description, img, stock, tone, position, created_at, updated_at) VALUES
   ('classic', 'Classic Pork Sausage', 'Classic', 'Pork', 1100,
@@ -43,10 +45,11 @@ INSERT OR REPLACE INTO areas (name, fee, kind, position, active, updated_at) VAL
   ('Rongai', 450, 'rider', 24, 1, 1756000000000),
   ('Pickup Mtaani point', 150, 'pickup', 25, 1, 1756000000000);
 
-INSERT OR REPLACE INTO staff (id, name, role, username, account_role, pin_hash, pin_salt, active, revoked, created_at) VALUES
-  ('s1', 'Cook A', 'Kitchen', 'cook', 'staff', '380e36ba489984e068ca35313628f86f780a9d7b4796ee1d6fa9715ecfdd951d', '9f2c41d1a7b3e650', 1, 0, 1756000000000),
-  ('s2', 'Packer B', 'Packing', 'packer', 'staff', '7739fd57c09712a33ac0537d76a7e702b24d24de5c88afe6fbf4c3b1756972dd', '3b8e05c7d2a91f46', 1, 0, 1756000000000),
-  ('s3', 'Dispatch C', 'Dispatch', 'dispatch', 'staff', '4121eb4fc73df0644075349ea654171fac660a6b443c9e1503f25da7d7347011', 'c71a6e93b408d25f', 1, 0, 1756000000000);
+INSERT OR REPLACE INTO staff (id, name, role, username, account_role, pin_hash, pin_salt, active, revoked, created_at, session_epoch) VALUES
+  ('admin', 'Administrator', 'Admin', 'admin', 'admin', 'fb10b24cb214094ca9a0565acfa2c285b8fe22b37969d332119b2f85824ef793', 'a1b2c3d4e5f60708', 1, 0, 1756000000000, 1),
+  ('s1', 'Cook A', 'Kitchen', 'cook', 'staff', '380e36ba489984e068ca35313628f86f780a9d7b4796ee1d6fa9715ecfdd951d', '9f2c41d1a7b3e650', 1, 0, 1756000000000, 0),
+  ('s2', 'Packer B', 'Packing', 'packer', 'staff', '7739fd57c09712a33ac0537d76a7e702b24d24de5c88afe6fbf4c3b1756972dd', '3b8e05c7d2a91f46', 1, 0, 1756000000000, 0),
+  ('s3', 'Dispatch C', 'Dispatch', 'dispatch', 'staff', '4121eb4fc73df0644075349ea654171fac660a6b443c9e1503f25da7d7347011', 'c71a6e93b408d25f', 1, 0, 1756000000000, 0);
 
 INSERT OR REPLACE INTO settings (key, value, is_public, updated_at) VALUES
   ('whatsapp', '', 1, 1756000000000),

@@ -413,4 +413,28 @@ describe('Node version alignment and production preflight gate', () => {
     assert.notEqual(prodCheck.status, 0, 'preflight --prod must block placeholder production database_id');
     assert.match(prodCheck.stderr, /placeholder.*UUID/i);
   });
+
+  test('production migrations, seeds, and runtime prohibit default admin / 0000 provisioning and include 0008 remediation', () => {
+    const m0007 = readFileSync(join(root, 'migrations', '0007_owner_staff_accounts.sql'), 'utf8');
+    const prodSeed = readFileSync(join(root, 'migrations', 'seeds', '0002_prod_seed.sql'), 'utf8');
+    const m0008 = readFileSync(join(root, 'migrations', '0008_remove_default_admin.sql'), 'utf8');
+    const cryptoTs = readFileSync(join(root, 'functions', 'lib', 'crypto.ts'), 'utf8');
+    const authTs = readFileSync(join(root, 'functions', 'lib', 'routes', 'auth.ts'), 'utf8');
+
+    for (const [label, sql] of [
+      ['0007_owner_staff_accounts.sql', m0007],
+      ['0002_prod_seed.sql', prodSeed],
+    ]) {
+      assert.doesNotMatch(
+        sql,
+        /fb10b24cb214094ca9a0565acfa2c285b8fe22b37969d332119b2f85824ef793|a1b2c3d4e5f60708/i,
+        `${label} must not seed default admin credentials`,
+      );
+    }
+
+    assert.match(m0008, /DELETE\s+FROM\s+staff/i);
+    assert.match(m0008, /fb10b24cb214094ca9a0565acfa2c285b8fe22b37969d332119b2f85824ef793/i);
+    assert.doesNotMatch(cryptoTs, /ensureDefaultAdmin/);
+    assert.doesNotMatch(authTs, /ensureDefaultAdmin/);
+  });
 });

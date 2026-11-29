@@ -5,8 +5,15 @@
  * the owner session cookie (full admin API access); staff accounts get the
  * staff session cookie (orders only). Permissions are enforced on every
  * /api/admin/* and /api/staff/* handler via requireOwner()/requireStaff().
+ *
+ * Production security invariants:
+ *   • Never auto-provisions default credentials (`admin` / `0000`).
+ *   • Fails closed (`503 owner_not_configured`) when no valid non-default
+ *     owner account has been provisioned.
+ *   • Permits known demo credentials ONLY when `ENVIRONMENT === "demo"` AND
+ *     `DEMO_MODE === "true"`.
  */
-import { ok, readJson, badRequest, clientIp, assertSameOrigin } from '../http';
+import { ApiError, ok, readJson, badRequest, clientIp, assertSameOrigin } from '../http';
 import { group, type Handler } from '../route';
 import { audit } from '../orders';
 import { enforce, clear, hit, LIMITS } from '../ratelimit';
@@ -17,13 +24,14 @@ import {
   accountPasswordProblem,
   clearCookie,
   cookieOptions,
-  ensureDefaultAdmin,
   findAccount,
+  hasProvisionedOwner,
   issueSession,
   readSession,
   requireOwner,
   requireStaff,
   sessionCookie,
+  syncProvisionedOwner,
   verifyAccountPassword,
 } from '../crypto';
 
@@ -45,14 +53,30 @@ async function signInAccount(
     'Too many sign-in attempts.',
   );
 
-  await ensureDefaultAdmin(env);
+  await syncProvisionedOwner(env);
+  if (!(await hasProvisionedOwner(env))) {
+    await audit(
+      env,
+      { type: 'system', name: 'system' },
+      'auth.login.unconfigured',
+      String(identifier ?? '').slice(0, 40),
+      '',
+      ip,
+    );
+    throw new ApiError(
+      503,
+      'Administrator credentials are not configured. Provision an owner account before signing in.',
+      'owner_not_configured',
+    );
+  }
+
   const account = await findAccount(env, identifier);
 
   if (
     !account ||
     !account.active ||
     account.revoked ||
-    !(await verifyAccountPassword(account, password))
+    !(await verifyAccountPassword(account, password, env))
   ) {
     await audit(
       env,
@@ -125,11 +149,13 @@ const login: Handler = async ({ env, request }) => {
 };
 
 const session: Handler = async ({ env, request }) => {
+  const ownerConfigured = await hasProvisionedOwner(env);
   const owner = await requireOwner(env, request).catch(() => null);
   if (owner) {
     return ok(
       {
         signedIn: true,
+        ownerConfigured,
         role: 'admin',
         user: {
           id: owner.accountId,
@@ -146,6 +172,7 @@ const session: Handler = async ({ env, request }) => {
     return ok(
       {
         signedIn: true,
+        ownerConfigured,
         role: staff.accountRole === 'admin' ? 'admin' : 'staff',
         user: {
           id: staff.staffId,
@@ -158,7 +185,7 @@ const session: Handler = async ({ env, request }) => {
       { cacheSeconds: 0 },
     );
   }
-  return ok({ signedIn: false, role: null, user: null }, { cacheSeconds: 0 });
+  return ok({ signedIn: false, ownerConfigured, role: null, user: null }, { cacheSeconds: 0 });
 };
 
 const logout: Handler = async ({ env, request }) => {

@@ -5,8 +5,17 @@ export interface Env {
   DB: D1Database;
   /** Pages static asset binding */
   ASSETS?: { fetch(request: Request): Promise<Response> };
-  /** Deployment environment: "development" | "preview" | "production" */
+  /** Deployment environment: "development" | "preview" | "demo" | "production" */
   ENVIRONMENT?: string;
+  /**
+   * Explicitly isolated demo mode flag. Demo credentials are ONLY permitted
+   * when BOTH ENVIRONMENT === "demo" AND DEMO_MODE === "true" (never in production).
+   */
+  DEMO_MODE?: string;
+  /** Optional provisioned owner username (paired with OWNER_PASSWORD_HASH). */
+  OWNER_USERNAME?: string;
+  /** Optional provisioned owner credential in "<hex_salt>:<hex_sha256>" format. */
+  OWNER_PASSWORD_HASH?: string;
   /** Non-production sandbox iframe preview flag (never active when ENVIRONMENT="production"). */
   PREVIEW_FRAME_ALLOW?: string;
   /** HMAC key for session cookies (required outside local development, >= 16 chars). */

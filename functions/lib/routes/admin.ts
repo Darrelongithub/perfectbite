@@ -39,8 +39,9 @@ import {
 } from '../orders';
 import {
   accountPasswordProblem,
-  ensureDefaultAdmin,
+  adminPasswordProblem,
   hasSessionSecret,
+  isIsolatedDemoMode,
   makePin,
   randomToken,
   requireOwner,
@@ -523,7 +524,6 @@ const ACCOUNT_COLS = `id, name, role, username, account_role AS accountRole, act
 
 const staffList: Handler = async ({ env, request }) => {
   const me = await requireOwner(env, request);
-  await ensureDefaultAdmin(env);
   const { results } = await env.DB.prepare(
     `SELECT ${ACCOUNT_COLS} FROM staff
       ORDER BY CASE WHEN account_role = 'admin' THEN 0 ELSE 1 END, created_at`,
@@ -598,7 +598,10 @@ const staffCreate: Handler = async ({ env, request }) => {
   }
   const uProb = usernameProblem(username);
   if (uProb) throw badRequest(uProb, { 'ns-username': uProb });
-  const pProb = accountPasswordProblem(password);
+  const pProb =
+    accountRole === 'admin'
+      ? adminPasswordProblem(password, env)
+      : accountPasswordProblem(password);
   if (pProb) throw badRequest(pProb, { 'ns-password': pProb });
   if (await usernameTaken(env, username, null)) {
     throw badRequest('That username is already in use.', {
@@ -699,9 +702,19 @@ const staffUpdate: Handler = async ({ env, request, params }) => {
   }
 
   const passwordRaw = body.password ?? body.pin;
-  if (passwordRaw !== undefined && String(passwordRaw).trim() !== '') {
+  const hasNewPassword = passwordRaw !== undefined && String(passwordRaw).trim() !== '';
+  if (!targetWasAdmin && newAccountRole === 'admin' && !hasNewPassword && !isIsolatedDemoMode(env)) {
+    throw badRequest(
+      'Set a strong administrator password (8–64 characters) when promoting an account to administrator.',
+      { 'ns-password': 'Set a strong administrator password (8–64 characters).' },
+    );
+  }
+  if (hasNewPassword) {
     const password = String(passwordRaw).trim();
-    const pProb = accountPasswordProblem(password);
+    const pProb =
+      newAccountRole === 'admin'
+        ? adminPasswordProblem(password, env)
+        : accountPasswordProblem(password);
     if (pProb) throw badRequest(pProb, { 'ns-password': pProb });
     const { hash, salt } = await makePin(password);
     await env.DB.prepare(

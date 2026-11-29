@@ -92,6 +92,12 @@ function pageTitle(r) {
 /* -------------------------------------------------------------------------- */
 let staffSession = null;
 let adminSessionChecked = false;
+let ownerConfigured = true;
+
+const loginHint = () =>
+  ownerConfigured
+    ? ''
+    : 'Administrator credentials have not been provisioned for this environment yet.';
 
 async function boot() {
   theme.apply();
@@ -129,6 +135,9 @@ async function boot() {
  * is display state only — every API call re-checks the role on the server.
  */
 function applySession(session) {
+  if (typeof session?.ownerConfigured === 'boolean') {
+    ownerConfigured = session.ownerConfigured;
+  }
   if (session?.signedIn && session.role === 'admin') {
     state.owner = true;
     state.ownerName = session.user?.name ?? 'Administrator';
@@ -255,13 +264,15 @@ function loadKitchen() {
             afterKitchenRender();
           } else if (session?.role === 'admin' && currentRoute.name === 'kitchen') {
             go('/admin', { replace: true });
+          } else if (currentRoute.name === 'kitchen') {
+            $('#main').innerHTML = loginView('', loginHint());
           }
         })
         .catch(() => {});
     } else if (state.owner) {
       queueMicrotask(() => go('/admin', { replace: true }));
     }
-    return loginView();
+    return loginView('', loginHint());
   }
   return '<div class="dash-loading"><p class="muted">Loading your orders…</p></div>';
 }
@@ -319,12 +330,12 @@ function loadAdmin(tab) {
           } else if (staffSession && currentRoute.name === 'admin') {
             go('/staff', { replace: true });
           } else if (currentRoute.name === 'admin') {
-            $('#main').innerHTML = loginView();
+            $('#main').innerHTML = loginView('', loginHint());
           }
         })
         .catch(() => {});
     }
-    return loginView();
+    return loginView('', loginHint());
   }
   const data = ownerTabData[tab];
   return ownerShell(
@@ -930,8 +941,8 @@ const ACT = {
       `<h2 style="font-size:30px">Reset ${esc(person?.name ?? 'account')}’s password</h2>
        <p class="muted small" style="margin-block:8px 14px">Any open session for this account ends immediately. Passwords are stored only as salted hashes.</p>
        <form class="stack" data-form="staffpin" data-id="${esc(id)}" novalidate style="align-items:stretch">
-         <div class="f"><label for="i-newpin">New password or PIN (4–32 characters)</label>
-           <input id="i-newpin" data-bind="newpin" type="password" maxlength="32" autocomplete="new-password"></div>
+         <div class="f"><label for="i-newpin">New password or PIN (8–64 chars for admins, 4–64 for staff)</label>
+           <input id="i-newpin" data-bind="newpin" type="password" maxlength="64" autocomplete="new-password"></div>
          <div class="row">${btn('owner-pin-save', 'Save password', 'go', id)}${btn('close', 'Cancel', 'line')}</div>
        </form>`,
       'Reset password',

@@ -52,6 +52,31 @@ check(
   /SITE_URL\s*=\s*"https:\/\/[^"]+"/.test(prodSection),
   '[env.production.vars] must set SITE_URL to an https:// origin.',
 );
+check(
+  !/DEMO_MODE\s*=\s*"true"/i.test(prodSection),
+  '[env.production.vars] must NEVER enable DEMO_MODE = "true".',
+);
+
+/* 2b. Default credential prohibition across production migrations & seeds */
+const upgradeMigPath = join(root, 'migrations', '0008_remove_default_admin.sql');
+check(
+  existsSync(upgradeMigPath),
+  'migrations/0008_remove_default_admin.sql is required to remediate legacy default accounts.',
+);
+for (const sqlRel of [
+  'migrations/0007_owner_staff_accounts.sql',
+  'migrations/seeds/0002_prod_seed.sql',
+]) {
+  const sqlPath = join(root, sqlRel);
+  if (existsSync(sqlPath)) {
+    const sqlText = readFileSync(sqlPath, 'utf8');
+    check(
+      !sqlText.includes('fb10b24cb214094ca9a0565acfa2c285b8fe22b37969d332119b2f85824ef793') &&
+        !sqlText.includes('a1b2c3d4e5f60708'),
+      `${sqlRel} must not contain known default administrator credential hashes or salts.`,
+    );
+  }
+}
 
 const prodDbIdMatch = prodSection.match(/database_id\s*=\s*"([^"]+)"/);
 const prodDbId = prodDbIdMatch?.[1] ?? '';

@@ -622,8 +622,8 @@ export function ownerTeam(staffData) {
       })}
       ${field('ns-password', 'Password or PIN', {
         type: 'password',
-        hint: 'At least 4 characters',
-        attrs: 'autocomplete="new-password" maxlength="32"',
+        hint: 'Staff: 4–64 chars · Administrator: 8–64 chars',
+        attrs: 'autocomplete="new-password" maxlength="64"',
       })}
       ${field('ns-role', 'Account type', {
         options: [

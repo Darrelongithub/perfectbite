@@ -389,6 +389,8 @@ export interface CreateOrderResult {
   fee: number;
   status: number;
   reused?: boolean;
+  /** True when the coupon ran out between checkout and submit and was dropped. */
+  couponDropped?: boolean;
 }
 
 export async function createOrder(
@@ -485,7 +487,8 @@ export async function createOrder(
     await env.DB.batch(statements);
   } catch (error) {
     if (coupon && String(error).toLowerCase().includes('coupon exhausted')) {
-      return createOrder(env, input, priced, null, ip, requestKey);
+      const retry = await createOrder(env, input, priced, null, ip, requestKey);
+      return { ...retry, couponDropped: true };
     }
     throw error;
   }
@@ -619,6 +622,7 @@ export async function setOrderStatus(
   const { order } = found;
 
   if (order.cancelled_at) throw conflict('This order was cancelled and cannot move.');
+  if (to === order.status) return { order, from: order.status, to };
   if (to === 3) {
     throw forbidden(
       'Payment is confirmed by M-Pesa or the owner recording a receipt — never from the status menu.',
@@ -635,7 +639,6 @@ export async function setOrderStatus(
     );
   }
   if (order.status >= 5) throw conflict('That order is already completed.');
-  if (to === order.status) return { order, from: order.status, to };
 
   const now = Date.now();
   const sets = ['status = ?', 'updated_at = ?'];

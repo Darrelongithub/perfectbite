@@ -32,7 +32,8 @@ import {
   type LandingKey,
   type LandingPage
 } from '../../src/seo-copy.js';
-import { pricingTokens, resolveFaq, resolveLanding } from '../../src/pricing.js';
+import { paymentTokens, pricingTokens, resolveFaq, resolveLanding } from '../../src/pricing.js';
+import { stkLive } from './paystack';
 
 /* -------------------------------------------------------------------------- */
 /* Site constants                                                             */
@@ -139,6 +140,7 @@ export function localBusinessLd(
   base: string,
   opts: {
     whatsapp?: string;
+    supportPhone?: string;
     areas?: string[];
     ratings?: RatingSummary;
     /** Derived from the live menu, never a hardcoded range. */
@@ -156,7 +158,7 @@ export function localBusinessLd(
     url: `${base}/`,
     image: absolute(base, '/img/classic.jpg'),
     logo: absolute(base, '/img/logo.png'),
-    telephone: opts.whatsapp || undefined,
+    telephone: opts.supportPhone || opts.whatsapp || undefined,
     priceRange: opts.priceRange || `KES ${BRAND.currency}`, 
     currenciesAccepted: 'KES',
     paymentAccepted: 'M-Pesa',
@@ -321,7 +323,12 @@ export interface RenderContext {
   meats: Record<string, boolean>;
   faq: readonly (readonly [string, string])[];
   whatsapp?: string;
+  supportPhone?: string;
   videos: Record<string, string>;
+  /** Which payment rails are actually configured, so copy never over-promises. */
+  payment: { live: boolean; till: string; paybill: string };
+  paymentSentence: string;
+  paymentPromise: string;
   /** Prices resolved from D1, for copy tokens and structured data. */
   pricing: Record<string, string>;
   priceRange: string;
@@ -338,7 +345,13 @@ export async function buildContext(env: Env, base: string, faq = DEFAULT_FAQ): P
 
   const campaign: Campaign = isCampaign(settings.campaign) ? settings.campaign : 'standard';
   const preset = CAMPAIGNS[campaign];
-  const pricing = pricingTokens(products, areaRows);
+  const payment = {
+    live: stkLive(env),
+    till: String(settings.mpesa_till ?? '').trim(),
+    paybill: String(settings.mpesa_paybill ?? '').trim()
+  };
+  const paymentCopy = paymentTokens(payment);
+  const pricing = pricingTokens(products, areaRows, payment);
   const livePrices = products.map(p => p.price).filter(n => Number.isFinite(n) && n > 0);
   const priceRange = livePrices.length
     ? `KES ${Math.min(...livePrices).toLocaleString('en-KE')} – ${Math.max(...livePrices).toLocaleString('en-KE')}`
@@ -358,6 +371,10 @@ export async function buildContext(env: Env, base: string, faq = DEFAULT_FAQ): P
     meats,
     faq: resolveFaq(faq, pricing),
     whatsapp: settings.whatsapp || undefined,
+    supportPhone: String(settings.support_phone ?? '').trim() || undefined,
+    payment,
+    paymentSentence: paymentCopy.paymentSentence,
+    paymentPromise: paymentCopy.paymentPromise,
     videos: {
       grill: settings['videos.grill'] ?? '',
       pan: settings['videos.pan'] ?? '',
@@ -537,7 +554,7 @@ function chooseSection(ctx: RenderContext) {
 </section>`;
 }
 
-function howSection() {
+function howSection(ctx: RenderContext) {
   return `<section class="journey waves section" id="how" aria-labelledby="how-h">
   <div class="wrap">
     <div class="head">
@@ -548,7 +565,7 @@ function howSection() {
     <ol>
       <li><h3>Our own spice mix</h3><p class="muted">Made by hand in Nairobi, no fillers.</p></li>
       <li><h3>Made fresh daily</h3><p class="muted">Order online. We cook and pack it fresh.</p></li>
-      <li><h3>Pay when ready</h3><p class="muted">No payment until we send the M-Pesa prompt.</p></li>
+      <li><h3>Pay when ready</h3><p class="muted">No payment until your pack is packed.</p></li>
       <li><h3>Delivered to your door</h3><p class="muted">Across Nairobi, straight from our kitchen. Follow it live.</p></li>
     </ol>
   </div>
@@ -750,7 +767,7 @@ export async function renderLanding(ctx: RenderContext, meta: MetaWithLanding): 
             .join('')}
         </section>`
       : '',
-    howSection(),
+    howSection(ctx),
     reviewsSection(ctx),
     cookingSection(ctx),
     meatsSection(ctx),
@@ -808,7 +825,7 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
     </article>`
     )
     .join('')}</div>
-  <p class="muted center">Nothing is charged now. We send the M-Pesa prompt when your pack is packed.</p>
+  <p class="muted center">Nothing is charged now. ${esc(ctx.paymentPromise)}</p>
 
   <section class="section" aria-labelledby="how-order-h">
     <h2 id="how-order-h">How ordering works</h2>
@@ -816,7 +833,7 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
       <li><b>Pick your packs.</b> Every pack is 800&nbsp;g, roughly 8–10 thick sausages — enough for four people as a main, or six alongside a choma spread.</li>
       <li><b>Tell us where.</b> Choose your Nairobi estate and the delivery fee appears before you commit. Pickup Mtaani is the cheapest option if you are passing through town.</li>
       <li><b>We cook and pack it.</b> Most orders are packed within the hour, and your tracking link shows exactly which stage the kitchen is on.</li>
-      <li><b>You pay by M-Pesa, only when it is packed.</b> The prompt goes to your phone through Paystack. Enter your M-Pesa PIN and the rider is released. If the prompt expires, you can resend it from your tracking page.</li>
+      <li><b>You pay by M-Pesa, only when it is packed.</b> ${esc(ctx.paymentSentence)}</li>
     </ol>
   </section>
 
@@ -865,7 +882,9 @@ export async function renderStaticPage(ctx: RenderContext, meta: PageMeta): Prom
     return `<div class="wrap page"><header><h1>${esc(meta.h1)}</h1>
       <p class="muted">Asking about an order? Have your order number ready, or follow it live.</p></header>
       <div class="stack">
+        ${ctx.supportPhone ? `<p><a class="btn line" href="tel:${esc(ctx.supportPhone)}">Get help: ${esc(ctx.supportPhone)}</a></p>` : ''}
         ${ctx.whatsapp ? `<p><a class="btn go" href="https://wa.me/254${esc(ctx.whatsapp.replace(/^0/, ''))}">WhatsApp ${esc(ctx.whatsapp)}</a></p>` : ''}
+        ${!ctx.supportPhone && !ctx.whatsapp ? '<p class="muted">The owner has not published a support number yet. Track your order or use the social links below.</p>' : ''}
         <p><a class="link" href="/track">Track an order</a></p>
         <p><a class="link" href="/faq">Read the questions we get most</a></p>
       </div></div>`;

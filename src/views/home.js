@@ -3,10 +3,12 @@
  * (`/about`, `/faq`, `/contact`, 404).
  */
 import { DEFAULT_FAQ } from '../seo-copy.js';
-import { pricingTokens, resolveFaq } from '../pricing.js';
+import { paymentFromBoot, paymentTokens, pricingTokens, resolveFaq } from '../pricing.js';
 import { state, ksh, plural } from '../store.js';
 import { esc, btn, field, qtyBox } from '../ui.js';
 import { SOCIAL } from './chrome.js';
+
+const paymentPromise = () => paymentTokens(paymentFromBoot(state.boot)).paymentPromise;
 
 export const METHODS = [
   ['grill', 'Grill', 'classic'],
@@ -45,7 +47,11 @@ export const flavourPills = (list) =>
 export const faqList = () =>
   `<div class="faq">${resolveFaq(
     DEFAULT_FAQ,
-    pricingTokens(state.boot?.products ?? [], state.boot?.areas ?? []),
+    pricingTokens(
+      state.boot?.products ?? [],
+      state.boot?.areas ?? [],
+      paymentFromBoot(state.boot)
+    ),
   )
     .map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`)
     .join('')}</div>`;
@@ -145,7 +151,7 @@ export function productView(id) {
         ${addButton(p, 'Add to bag', 'go', 'add-prod')}
         <a class="btn line" href="/order">See all packs</a>
       </div>
-      <p class="muted">No payment now. We send an M-Pesa prompt when your order is ready.</p>
+      <p class="muted">No payment now. ${esc(paymentPromise())}</p>
     </div>
   </div>
   <div class="wrap"><nav class="pn" aria-label="More flavours">
@@ -173,16 +179,27 @@ export const aboutView = () => `<div class="wrap page">
 export const faqView = () => `<div class="wrap page"><header><h1>Questions, answered</h1></header>${faqList()}</div>`;
 
 export function contactView() {
-  const { whatsapp, phone } = state.boot?.settings ?? {};
+  const { whatsapp, phone, supportPhone } = state.boot?.settings ?? {};
+  const helpNumber = supportPhone || phone;
   return `<div class="wrap page">
     <header><h1>Talk to us</h1><p class="muted">Asking about an order? Have your order number ready, or follow it live.</p></header>
     <div class="stack">
+      ${
+        helpNumber
+          ? `<div class="pay-state" role="status">
+               <b>Get help: ${esc(helpNumber)}</b>
+               <p class="small">Tap the number on your phone to call us about an order. We answer during kitchen hours.</p>
+               <a class="btn go" href="tel:${esc(helpNumber)}">Call ${esc(helpNumber)}</a>
+             </div>`
+          : `<div class="pay-state" role="status">
+               <b>No support number is published yet</b>
+               <p class="small">The owner has not added a Get Help number. Track your order, or use the social links below.</p>
+             </div>`
+      }
       <div class="row">
-        ${whatsapp ? `<a class="btn go" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(whatsapp).slice(1))}">WhatsApp ${esc(whatsapp)}</a>` : ''}
-        ${phone ? `<a class="btn line" href="tel:${esc(phone)}">Call ${esc(phone)}</a>` : ''}
+        ${whatsapp ? `<a class="btn ${helpNumber ? 'line' : 'go'}" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(whatsapp).slice(1))}">WhatsApp ${esc(whatsapp)}</a>` : ''}
         ${SOCIAL.map(([n, h, u]) => `<a class="btn line" target="_blank" rel="noopener" href="${u}">${n} ${h}</a>`).join('')}
       </div>
-      ${!whatsapp && !phone ? '<p class="muted">Direct phone contact will appear here once configured. Use the social links above or follow your order live.</p>' : ''}
       <a class="link" href="/track">Track an order</a>
       <a class="link" href="/faq">Read the questions we get most</a>
     </div>

@@ -133,7 +133,8 @@ export function renderFooter(route) {
     return;
   }
 
-  const { whatsapp, phone, deliveryNote } = state.boot?.settings ?? {};
+  const { whatsapp, phone: shopPhone, supportPhone, deliveryNote } = state.boot?.settings ?? {};
+  const phone = supportPhone || shopPhone;
   const contact = [
     whatsapp
       ? `<li><a href="https://wa.me/254${esc(String(whatsapp).slice(1))}" target="_blank" rel="noopener">WhatsApp ${esc(whatsapp)}</a></li>`

@@ -63,6 +63,7 @@ INSERT OR REPLACE INTO staff (id, name, role, username, account_role, pin_hash, 
 INSERT OR REPLACE INTO settings (key, value, is_public, updated_at) VALUES
   ('whatsapp', '', 1, 1756000000000),
   ('phone', '', 1, 1756000000000),
+  ('support_phone', '', 1, 1756000000000),
   ('offline', '0', 0, 1756000000000),
   ('campaign', 'standard', 1, 1756000000000),
   ('campaign_headline', '', 1, 1756000000000),

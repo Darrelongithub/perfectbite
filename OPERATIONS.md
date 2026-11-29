@@ -173,12 +173,12 @@ recovery path:
    - **Reason** (recorded permanently in `audit_log` under `order.refunded`).
 3. Effect:
    - Records `refunded_at`, `refund_amount`, `refund_ref`, and `refund_reason`.
-   - Deducts `refund_amount` from net paid revenue in **`/admin → Today`** (`revenueToday`) and **`/admin → Marketing`** (`paidRevenue`).
+   - Deducts `refund_amount` from net paid revenue in **`/admin → Today`** (`revenueToday`).
    - Displays a clear refund confirmation badge on both the owner ticket and the customer's tracker page.
 
 ### 5.3 Customer Support Escalation Checklist
 
-1. Configure live support channels in **`/admin → Settings`** (`Shop phone` and `WhatsApp number`) — these immediately populate the **Get help** dialog on `/track/:id`, `/contact`, and the site footer without redeploying.
+1. Configure live support channels in **`/admin → Settings`**. The **Get Help contact number** fills the **Get help** dialog on `/track/:id`, the tracker's call button, `/contact` and the footer call link (falling back to `Shop phone` when it is blank). `WhatsApp number` remains the general WhatsApp channel. All three update without redeploying.
 2. When a customer contacts support:
    - Look up by **Order ID** (`PB-xxxx`) or **Phone (`07XX...`)** in `/admin → Orders`.
    - Check **Internal staff note** and **`/admin → Audit`** (filter by `PB-xxxx`) to see exact timestamps for order placement, STK prompts, webhook events, kitchen transitions, and rider assignment.
@@ -232,7 +232,7 @@ npm run db:restore -- --prod --file backups/perfectbite-prod-YYYY-MM-DDTHH-MM-SS
   - **Meta Pixel:** `https://connect.facebook.net`, `https://www.facebook.com`
   - **TikTok Pixel:** `https://analytics.tiktok.com`
   - **Cooking video `frame-src`:** `https://www.youtube-nocookie.com`, `https://player.vimeo.com`, `https://www.tiktok.com`, `https://www.instagram.com`
-- If pixel IDs in `/admin → Marketing` are left blank, zero third-party marketing scripts are loaded.
+- If pixel IDs in **`/admin → Settings → Analytics, pixels & referral copy`** are left blank, zero third-party marketing scripts are loaded.
 
 ---
 

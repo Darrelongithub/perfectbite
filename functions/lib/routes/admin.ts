@@ -1196,6 +1196,7 @@ const settingsGet: Handler = async ({ env, request }) => {
       offline: settings.offline === '1',
       whatsapp: settings.whatsapp ?? '',
       phone: settings.phone ?? '',
+      supportPhone: settings.support_phone ?? '',
       deliveryNote: settings.delivery_note ?? 'Same-day across Nairobi · order before 5 pm',
       mpesaTill: settings.mpesa_till ?? '',
       mpesaPaybill: settings.mpesa_paybill ?? '',
@@ -1243,6 +1244,7 @@ const settingsUpdate: Handler = async ({ env, request }) => {
     offline?: boolean;
     whatsapp?: string;
     phone?: string;
+    supportPhone?: string;
     deliveryNote?: string;
     mpesaTill?: string;
     mpesaPaybill?: string;
@@ -1359,6 +1361,16 @@ const settingsUpdate: Handler = async ({ env, request }) => {
     }
     await setSetting(env, key, raw ? (normalizePhone(raw) as string) : '', 1);
     changed.push(key);
+  }
+  if (body.supportPhone !== undefined) {
+    const raw = String(body.supportPhone).trim();
+    if (raw && !normalizePhone(raw)) {
+      throw badRequest('Enter a Kenyan number for Get Help, or leave it empty.', {
+        'k-support-phone': 'Enter a Kenyan number like 07XX XXX XXX.',
+      });
+    }
+    await setSetting(env, 'support_phone', raw ? (normalizePhone(raw) as string) : '', 1);
+    changed.push('support_phone');
   }
   if (body.videos) {
     for (const key of ['grill', 'pan', 'bake'] as const) {
@@ -1879,6 +1891,12 @@ const pricingGet: Handler = async ({ env, request }) => {
 
 interface PricingInput {
   prices?: { id?: string; price?: number }[];
+  /**
+   * One row per delivery/pickup zone, including its name and kind. When a zone
+   * appears here, a matching `fees` row is ignored so the same setting can
+   * never be written twice in one save.
+   */
+  zones?: { id?: number; name?: string; kind?: string; fee?: number }[];
   fees?: { id?: number; fee?: number }[];
   coupons?: {
     id?: number;
@@ -1926,20 +1944,62 @@ const pricingUpdate: Handler = async ({ env, request }) => {
     changed.push(`${product.name}: ${product.price} → ${price}`);
   }
 
+  const zones = Array.isArray(body.zones) ? body.zones : [];
   const fees = Array.isArray(body.fees) ? body.fees : [];
-  if (fees.length > 200) throw badRequest('Too many fee rows in one save.');
-  const areaRows = await env.DB.prepare('SELECT id, name, fee FROM areas').all<{
+  if (zones.length > 200 || fees.length > 200) throw badRequest('Too many fee rows in one save.');
+  const areaRows = await env.DB.prepare('SELECT id, name, kind, fee FROM areas').all<{
     id: number;
     name: string;
+    kind: string;
     fee: number;
   }>();
   const areaMap = new Map((areaRows.results ?? []).map((a) => [Number(a.id), a]));
   const seenAreas = new Set<number>();
-  for (const row of fees) {
+
+  for (const row of zones) {
     const id = Number(row?.id);
     const area = areaMap.get(id);
-    if (!area) throw badRequest('A delivery zone in this save no longer exists.', { [`af-${id}`]: 'Unknown zone.' });
+    if (!area) {
+      throw badRequest('A delivery zone in this save no longer exists.', { [`af-${id}`]: 'Unknown zone.' });
+    }
     if (seenAreas.has(id)) continue;
+    seenAreas.add(id);
+    const name = String(row.name ?? area.name).trim();
+    const kind = row.kind === 'pickup' ? 'pickup' : row.kind === 'rider' ? 'rider' : area.kind;
+    const fee = Number(row.fee ?? area.fee);
+    if (name.length < 2 || name.length > 60) {
+      throw badRequest('Zone names are 2–60 characters.', {
+        [`an-${id}`]: 'Enter a zone name (2–60 characters).',
+      });
+    }
+    if (!Number.isInteger(fee) || fee < 0 || fee > 100_000) {
+      throw badRequest('Enter a whole fee between 0 and 100,000.', {
+        [`af-${id}`]: 'Whole number, 0 or more.',
+      });
+    }
+    const clash = (areaRows.results ?? []).some(
+      (a) => a.id !== id && a.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (clash) {
+      throw badRequest('Two zones cannot share a name.', {
+        [`an-${id}`]: 'Another zone already uses that name.',
+      });
+    }
+    if (name === area.name && kind === area.kind && fee === area.fee) continue;
+    statements.push({
+      sql: 'UPDATE areas SET name = ?, kind = ?, fee = ? WHERE id = ?',
+      binds: [name, kind, fee, id],
+    });
+    changed.push(
+      `${area.name} → ${name} (${kind === 'pickup' ? 'pickup' : 'delivery'} ${area.fee} → ${fee})`,
+    );
+  }
+
+  for (const row of fees) {
+    const id = Number(row?.id);
+    if (seenAreas.has(id)) continue;
+    const area = areaMap.get(id);
+    if (!area) throw badRequest('A delivery zone in this save no longer exists.', { [`af-${id}`]: 'Unknown zone.' });
     seenAreas.add(id);
     const fee = Number(row.fee);
     if (!Number.isInteger(fee) || fee < 0 || fee > 100_000) {

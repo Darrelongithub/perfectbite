@@ -5,16 +5,19 @@
  */
 import { state, ksh, clock, STATUS, access } from '../store.js';
 import { esc, icon, btn, field } from '../ui.js';
+import { paymentFromBoot, paymentTokens } from '../pricing.js';
 import { shareUrl } from '../track-analytics.js';
 
 let pollTimer = null;
 let pollOrderId = null;
+let pollGeneration = 0;
 let failures = 0;
 const POLL_MS = 4000;
 const POLL_MAX_MS = 60000;
 let resumeHandlers = null;
 
 export function stopPolling() {
+  pollGeneration += 1;
   if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
   pollOrderId = null;
@@ -72,7 +75,7 @@ function manualMpesaBlock(order, capability) {
     ? `<p class="small">Pay <b>${ksh(order.total)}</b> to M-Pesa Buy Goods Till <b>${esc(mpesa.till)}</b>, then paste your M-Pesa confirmation code below.</p>`
     : mpesa.paybill
       ? `<p class="small">Pay <b>${ksh(order.total)}</b> to Paybill <b>${esc(mpesa.paybill)}</b>, Account <b>${esc(mpesa.account || order.id)}</b>, then paste your M-Pesa confirmation code below.</p>`
-      : `<p class="small">Already paid by M-Pesa? Paste your 10-character M-Pesa receipt code below so the kitchen can verify and lock it to your order.</p>`;
+      : `<p class="small">The kitchen will contact you on the number you ordered with to arrange M-Pesa payment. If you have already paid, paste your M-Pesa confirmation code below so it can be verified.</p>`;
 
   if (order.claimedReceipt) {
     return `<div class="pay-state">
@@ -83,8 +86,9 @@ function manualMpesaBlock(order, capability) {
   if (!capability) return '';
 
   return `<div class="pay-state">
-    <b>${hasManual ? 'Pay manually via M-Pesa' : 'Paid via M-Pesa already?'}</b>
+    <b>${hasManual ? 'Pay manually via M-Pesa' : 'Payment is arranged with the kitchen'}</b>
     ${instructions}
+    ${mpesa.instructions ? `<p class="small muted">${esc(mpesa.instructions)}</p>` : ''}
     <form class="stack" data-form="claimreceipt" data-id="${esc(order.id)}" novalidate style="align-items:stretch;width:100%">
       ${field('claim-receipt', 'M-Pesa confirmation code', {
         hint: 'e.g. SFK4X9QW12',
@@ -116,7 +120,11 @@ export function trackerView(order, opts = {}) {
       <a class="btn line sm" href="/order">Place a new order</a>
     </div>`;
   } else if (s === 0 || s === 1) {
-    action = `<p class="muted">We’ll send the M-Pesa prompt the moment your pack is ready. Nothing to do for now.</p>`;
+    const payCopy = paymentTokens(paymentFromBoot(state.boot));
+    action = `<div class="pay-state" role="status">
+      <b>You will receive a message if your order is confirmed.</b>
+      <p class="small">Your order is with the kitchen. ${esc(payCopy.paymentPromise)}</p>
+    </div>`;
   } else if (s === 2) {
     const label = `${promptSent ? 'Resend' : 'Send'} M-Pesa prompt (${ksh(order.total)})`;
     if (state.boot?.paystackLive) {
@@ -183,12 +191,15 @@ export function trackerView(order, opts = {}) {
     state.boot?.marketing?.shareText,
   )}">${icon('wa')} Share Perfect Bite on WhatsApp</a>`;
 
+  const supportPhone = state.boot?.settings?.supportPhone;
   const supportWhatsApp = state.boot?.settings?.whatsapp;
-  const supportBtn = supportWhatsApp
-    ? `<a class="btn line" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(supportWhatsApp).slice(1))}?text=${encodeURIComponent(
-        `Hi Perfect Bite 254, about order ${order.id}`,
-      )}">WhatsApp support</a>`
-    : btn('support', 'Get help', 'line');
+  const supportBtn = supportPhone
+    ? `<a class="btn line" href="tel:${esc(supportPhone)}">Get help: ${esc(supportPhone)}</a>`
+    : supportWhatsApp
+      ? `<a class="btn line" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(supportWhatsApp).slice(1))}?text=${encodeURIComponent(
+          `Hi Perfect Bite 254, about order ${order.id}`,
+        )}">WhatsApp support</a>`
+      : btn('support', 'Get help', 'line');
 
   const live = !cancelled && s < 5;
   const orderedAt = order.times?.[0];
@@ -283,13 +294,14 @@ function reviewBlock(order, capability) {
 /* -------------------------------------------------------------------------- */
 /* Polling                                                                    */
 /* -------------------------------------------------------------------------- */
-export function startPolling(id, fetchOrder, onUpdate) {
+export function startPolling(id, fetchOrder, onUpdate, onError) {
   stopPolling();
+  const generation = pollGeneration;
   pollOrderId = id;
   failures = 0;
 
   const tick = async () => {
-    if (pollOrderId !== id) return;
+    if (generation !== pollGeneration || pollOrderId !== id) return;
     if (document.hidden) {
       pollTimer = setTimeout(tick, 4000);
       return;
@@ -297,28 +309,35 @@ export function startPolling(id, fetchOrder, onUpdate) {
     let delay = POLL_MS;
     try {
       const data = await fetchOrder();
-      if (pollOrderId !== id) return;
+      if (generation !== pollGeneration || pollOrderId !== id) return;
       failures = 0;
+      setLiveIndicator('This page updates by itself.');
       onUpdate(data);
       if (data?.order?.status >= 5 || data?.order?.cancelled) {
         stopPolling();
         return;
       }
     } catch (err) {
+      if (generation !== pollGeneration || pollOrderId !== id) return;
       if (err?.status === 403 || err?.status === 404) {
         stopPolling();
         return;
       }
       failures += 1;
+      if (failures >= 2) {
+        setLiveIndicator('Reconnecting to the kitchen…');
+      }
+      onError?.(err, failures);
       delay = Math.min(POLL_MS * 2 ** failures, POLL_MAX_MS);
     }
+    if (generation !== pollGeneration || pollOrderId !== id) return;
     pollTimer = setTimeout(tick, delay);
   };
 
   pollTimer = setTimeout(tick, 4000);
 
   const onVisible = () => {
-    if (!document.hidden && pollOrderId === id) {
+    if (generation === pollGeneration && !document.hidden && pollOrderId === id) {
       clearTimeout(pollTimer);
       pollTimer = setTimeout(tick, 200);
     }
@@ -326,6 +345,12 @@ export function startPolling(id, fetchOrder, onUpdate) {
   resumeHandlers = onVisible;
   document.addEventListener('visibilitychange', onVisible);
   window.addEventListener('focus', onVisible);
+}
+
+function setLiveIndicator(text) {
+  if (typeof document.querySelector !== 'function') return;
+  const el = document.querySelector('[data-live]');
+  if (el && el.textContent !== text) el.textContent = text;
 }
 
 export const trackerCapability = (id) => access.get(id);

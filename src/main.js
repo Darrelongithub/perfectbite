@@ -13,6 +13,7 @@ import {
   ksh,
   normalisePhone,
   normaliseOrderId,
+  computeCouponDiscount,
 } from './store.js';
 import {
   $,
@@ -83,11 +84,8 @@ import {
   ownerOrders,
   ownerOrderDetailDialog,
   ownerMenu,
-  ownerDelivery,
   ownerTeam,
-  ownerCampaign,
   ownerReviews,
-  ownerMarketing,
   ownerLeads,
   ownerAudit,
   ownerSettings,
@@ -119,6 +117,7 @@ function pageTitle(r) {
 /* -------------------------------------------------------------------------- */
 let staffSession = null;
 let adminSessionChecked = false;
+let staffBoardSignature = '';
 
 async function boot() {
   theme.apply();
@@ -202,6 +201,8 @@ function navigate({ first = false } = {}) {
   if (changed) state.errors = {};
   if (r.name !== 'track') stopPolling();
   if (r.name !== 'kitchen') stopStaffPolling();
+  if (r.name !== 'kitchen') staffBoardSignature = '';
+  if (r.name !== 'admin') stopAdminPolling();
 
   renderDemoBar(r);
   renderBanner(r.name === 'home' || r.name === 'landing' || r.name === 'product');
@@ -318,6 +319,45 @@ function loadKitchen() {
   return '<div class="dash-loading"><p class="muted">Loading your orders…</p></div>';
 }
 
+/**
+ * Redraw the staff board only when its data (or the chosen view) changed.
+ * Rendering every four seconds used to wipe the search box and steal focus
+ * while a staff member was typing. Focus and caret are restored when a redraw
+ * is genuinely needed.
+ */
+function renderStaffBoard(board, { force = false } = {}) {
+  if (currentRoute.name !== 'kitchen' || !board) return;
+  const signature = JSON.stringify({
+    staff: board.staff,
+    orders: board.orders,
+    completed: board.completed,
+    cancelled: board.cancelled,
+    counts: board.counts,
+    offline: board.offlinePayments,
+  });
+  if (!force && signature === staffBoardSignature) return;
+  staffBoardSignature = signature;
+
+  const active = document.activeElement;
+  const bind = active?.dataset?.bind;
+  const caret = active?.selectionStart ?? null;
+  const main = $('#main');
+  if (!main) return;
+  main.innerHTML = staffDashboardView(board);
+  if (bind === 'staffQuery') {
+    const input = main.querySelector('[data-bind=staffQuery]');
+    if (input) {
+      input.focus();
+      const at = caret ?? input.value.length;
+      try {
+        input.setSelectionRange(at, at);
+      } catch {
+        /* not a text input */
+      }
+    }
+  }
+}
+
 async function afterKitchenRender() {
   if (!staffSession) return;
   if (staffSession.accountRole === 'admin') {
@@ -334,8 +374,7 @@ async function afterKitchenRender() {
       const hasNew = fresh.some((id) => !state.fresh.has(id));
       if (hasNew && soundEnabled()) beep();
       for (const id of fresh) state.fresh.add(id);
-      const main = $('#main');
-      if (main) main.innerHTML = staffDashboardView(board);
+      renderStaffBoard(board);
     },
     (err) => {
       if (err?.status === 401) {
@@ -355,8 +394,46 @@ const kitchenBoard = () => currentBoard();
 /* -------------------------------------------------------------------------- */
 let ownerTabData = {};
 let ownerTab = 'today';
+const ownerTabSignatures = new Map();
+let adminPollTimer = null;
+
+function stopAdminPolling() {
+  if (adminPollTimer) clearTimeout(adminPollTimer);
+  adminPollTimer = null;
+}
+
+/**
+ * Orders and the overview are read-only views, so they can refresh themselves.
+ * Other admin tabs hold unsaved form fields and are never redrawn by a timer.
+ * Auto-refresh also pauses while a dialog is open, the tab is hidden, or the
+ * user is typing in a filter box.
+ */
+function scheduleAdminPolling(tab) {
+  stopAdminPolling();
+  if (tab !== 'orders' && tab !== 'today') return;
+  adminPollTimer = setTimeout(async () => {
+    adminPollTimer = null;
+    if (currentRoute.name !== 'admin' || !state.owner) return;
+    const active = document.activeElement;
+    const typing = active && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName);
+    if (document.hidden || $('#dialog')?.open || typing) {
+      scheduleAdminPolling(tab);
+      return;
+    }
+    try {
+      await afterAdminRender(tab, { quiet: true });
+    } catch {
+      scheduleAdminPolling(tab);
+    }
+  }, 10000);
+}
 
 function loadAdmin(tab) {
+  const moved = { delivery: 'pricing', campaign: 'settings', marketing: 'settings' }[tab];
+  if (moved) {
+    go(`/admin/${moved}`, { replace: true });
+    return '<p class="muted">Moved to the consolidated admin section…</p>';
+  }
   ownerTab = tab;
   if (!state.owner) {
     if (!adminSessionChecked) {
@@ -394,20 +471,14 @@ function renderOwnerTab(tab, data) {
       return ownerOrders(data);
     case 'menu':
       return ownerMenu(data);
-    case 'delivery':
-      return ownerDelivery(data.areas, data.coupons);
     case 'team':
       return ownerTeam(data.staff ?? data, data.settings);
     case 'pricing':
       return ownerPricing(data);
     case 'mpesa':
       return ownerMpesa(data);
-    case 'campaign':
-      return ownerCampaign(data);
     case 'reviews':
       return ownerReviews(data);
-    case 'marketing':
-      return ownerMarketing(data, data.settings ?? ownerTabData.settings);
     case 'leads':
       return ownerLeads(data);
     case 'audit':
@@ -419,22 +490,78 @@ function renderOwnerTab(tab, data) {
   }
 }
 
-async function afterAdminRender(tab) {
+async function afterAdminRender(tab, { quiet = false } = {}) {
   if (!state.owner) return;
+  const onScreen = () => (currentRoute.name === 'admin' ? (currentRoute.arg ?? 'today') : null);
+  /* Only touch the timer for the tab the user is looking at. Saving an order
+     from Today used to fetch Orders, silently killing Today's auto-refresh. */
+  if (onScreen() === tab) stopAdminPolling();
   try {
     const data = await fetchOwnerTab(tab);
     ownerTabData[tab] = data;
-    if (currentRoute.name === 'admin' && (currentRoute.arg ?? 'today') === tab) {
+    const signature = JSON.stringify(data);
+    const changed = signature !== ownerTabSignatures.get(tab);
+    ownerTabSignatures.set(tab, signature);
+    if (changed && currentRoute.name === 'admin' && (currentRoute.arg ?? 'today') === tab) {
       reRenderOwner();
     }
   } catch (err) {
     if (err?.status === 401) {
       state.owner = false;
+      state.ownerName = null;
+      ownerTabData = {};
+      ownerTabSignatures.clear();
+      stopAdminPolling();
       toast('Signed out. Sign in again.', 'err');
       render();
-    } else {
-      toast(err?.message ?? 'Could not load that section.', 'err');
+      return;
     }
+    if (!quiet) toast(err?.message ?? 'Could not load that section.', 'err');
+    /*
+     * An initial load that fails must not leave "Loading…" on screen forever.
+     * Show the real reason and a retry instead; background refreshes keep the
+     * last good data and retry on their own.
+     */
+    if (
+      !ownerTabData[tab] &&
+      currentRoute.name === 'admin' &&
+      (currentRoute.arg ?? 'today') === tab &&
+      $('#main')
+    ) {
+      $('#main').innerHTML = ownerShell(
+        tab,
+        `<section class="panel"><h2>Could not load this section</h2>
+           <p class="err-block" role="alert">${esc(err?.message ?? 'Check your connection and try again.')}</p>
+           <p>${btn('owner-refresh', 'Try again', 'go')}</p></section>`,
+        ownerTabData.today,
+      );
+    }
+  }
+  const current = onScreen();
+  if (current && state.owner) scheduleAdminPolling(current);
+}
+
+/** Dialog forms are transient: never reopen one with another visit's values. */
+function clearDrafts(...keys) {
+  for (const key of keys) delete state.drafts[key];
+}
+
+function clearPrefixedDrafts(...prefixes) {
+  for (const key of Object.keys(state.drafts)) {
+    if (prefixes.some((prefix) => key === prefix || key.startsWith(prefix))) delete state.drafts[key];
+  }
+}
+
+function clearOwnerOrderDrafts() {
+  clearDrafts('ost-status', 'ost-rider', 'ost-rider-phone', 'ost-reason', 'on-note', 'oc-reason');
+  clearPrefixedDrafts('rf-');
+}
+
+/** Refresh the order list and, when it is on screen, Today's live totals. */
+async function refreshOrderViews() {
+  await afterAdminRender('orders');
+  if (currentRoute.name === 'admin' && (currentRoute.arg ?? 'today') === 'today') {
+    await afterAdminRender('today');
   }
 }
 
@@ -465,10 +592,6 @@ async function fetchOwnerTab(tab) {
       const [products, settings] = await Promise.all([api.adminProducts(), api.adminSettings()]);
       return { ...products, settings };
     }
-    case 'delivery': {
-      const [areas, coupons] = await Promise.all([api.adminAreas(), api.adminCoupons()]);
-      return { areas, coupons };
-    }
     case 'team': {
       const [staff, settings] = await Promise.all([api.adminStaff(), api.adminSettings()]);
       return { staff, settings };
@@ -477,18 +600,8 @@ async function fetchOwnerTab(tab) {
       return api.adminPricing();
     case 'mpesa':
       return api.adminMpesa();
-    case 'campaign':
-      return api.adminSettings();
     case 'reviews':
       return api.adminReviews();
-    case 'marketing': {
-      const days = flt.tractionDays || 30;
-      const [settings, traction] = await Promise.all([
-        api.adminSettings(),
-        api.adminTraction(days),
-      ]);
-      return { settings, traction };
-    }
     case 'leads':
       return api.adminLeads({ meat: flt.leadsMeat, q: flt.leadsQ });
     case 'audit':
@@ -511,7 +624,9 @@ async function signOut() {
   ownerTabData = {};
   adminSessionChecked = true;
   stopStaffPolling();
+  stopAdminPolling();
   resetBoardClock();
+  ownerTabSignatures.clear();
   render();
   toast('Signed out.');
 }
@@ -546,7 +661,9 @@ function render() {
       break;
     case 'track':
       if (!r.arg) main.innerHTML = trackLookupView(state.lookupError ?? '');
-      else if (trackedOrder) main.innerHTML = trackerView(trackedOrder);
+      else if (trackedOrder?.id === r.arg) {
+        main.innerHTML = trackerView(trackedOrder, { token: access.get(r.arg)?.token });
+      }
       break;
     case 'kitchen':
       main.innerHTML = loadKitchen();
@@ -682,9 +799,21 @@ function mountWheel() {
 /* Tracker                                                                    */
 /* -------------------------------------------------------------------------- */
 let trackedOrder = null;
+/**
+ * One request id per unchanged checkout. If the network drops after the server
+ * created the order, pressing Place order again reuses this id and the server
+ * returns the same order instead of creating a second one.
+ */
+let pendingOrderRequest = null;
 
 async function openTracker(id, token) {
   state.payOtpRef = null;
+  /* Review, OTP and receipt drafts belong to one order, never to the next. */
+  if (trackedOrder?.id !== id) {
+    clearDrafts('r-body', 'claim-receipt', 'pay-otp');
+    state.rating = 0;
+    state.errors = {};
+  }
   const capability = access.get(id) ?? (token ? { token } : null);
   if (capability?.token && !access.get(id)) access.grant(id, capability.token, capability.phone);
   const main = $('#main');
@@ -716,7 +845,9 @@ async function openTracker(id, token) {
         }
         return next;
       },
-      () => {},
+      (err, count) => {
+        if (count === 2) toast('Connection lost. Retrying your order updates…', 'err');
+      },
     );
   } catch (err) {
     stopPolling();
@@ -890,6 +1021,14 @@ const ACT = {
     bag.remove(Number(index));
     bagChanged();
   },
+  'clear-bag': () => {
+    bag.clear();
+    state.coupon = { code: '', kind: 'pct', pct: 0, amount: 0, minSpend: 0, discount: 0 };
+    delete state.drafts.coupon;
+    state.errors = {};
+    render();
+    toast('Bag cleared.');
+  },
   'clear-coupon': () => {
     state.coupon = { code: '', kind: 'pct', pct: 0, amount: 0, minSpend: 0, discount: 0 };
     delete state.drafts.coupon;
@@ -964,15 +1103,26 @@ const ACT = {
   },
   support: () => {
     const s = state.boot?.settings ?? {};
+    const supportPhone = s.supportPhone || s.phone;
     openDialog(
       'mid',
       `<div class="row between"><h2 style="font-size:32px">Get help</h2>
          <button class="icon" data-act="close" aria-label="Close">${icon('close')}</button></div>
-       <p style="margin-block:12px 20px">Send us your order number and we’ll check on it right away.</p>
-       <div class="row">
-         ${s.whatsapp ? `<a class="btn go" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(s.whatsapp).slice(1))}">WhatsApp ${esc(s.whatsapp)}</a>` : ''}
-         ${s.phone ? `<a class="btn line" href="tel:${esc(s.phone)}">Call ${esc(s.phone)}</a>` : ''}
+       <p style="margin-block:12px 20px">Have your order number ready and we’ll check on it right away.</p>
+       ${
+         supportPhone || s.whatsapp
+           ? `<div class="row">
+                ${supportPhone ? `<a class="btn go" href="tel:${esc(supportPhone)}">Call ${esc(supportPhone)}</a>` : ''}
+                ${s.whatsapp ? `<a class="btn ${supportPhone ? 'line' : 'go'}" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(s.whatsapp).slice(1))}">WhatsApp ${esc(s.whatsapp)}</a>` : ''}
+              </div>`
+           : `<div class="pay-state" role="status">
+                <b>No support number is published yet</b>
+                <p class="small">The owner has not added a Get Help number. You can still track this order below, or use the contact page for social links.</p>
+              </div>`
+       }
+       <div class="row" style="margin-top:12px">
          <a class="btn line" href="/contact">Contact options</a>
+         <a class="btn line" href="/track">Track an order</a>
        </div>`,
       'Support',
     );
@@ -995,13 +1145,13 @@ const ACT = {
     setSound(!soundEnabled());
     if (soundEnabled()) beep();
     const board = kitchenBoard();
-    if (board) $('#main').innerHTML = staffDashboardView(board);
+    if (board) renderStaffBoard(board, { force: true });
   },
   'staff-refresh': async () => {
     try {
       const board = await api.staffBoard(0);
       rememberBoard(board);
-      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
+      renderStaffBoard(board, { force: true });
       toast('Orders refreshed.');
     } catch (err) {
       toast(err.message, 'err');
@@ -1010,9 +1160,10 @@ const ACT = {
   'staff-filter': (key) => {
     setStaffFilter(key);
     const board = kitchenBoard();
-    if (board) $('#main').innerHTML = staffDashboardView(board);
+    if (board) renderStaffBoard(board, { force: true });
   },
   'staff-open': async (id) => {
+    clearDrafts(`st-${id}`, `rn-${id}`, `rp-${id}`, `cr-${id}`);
     try {
       const detail = await api.staffOrder(id);
       openDialog('mid', staffOrderDialog(detail), `Order ${id}`);
@@ -1028,7 +1179,7 @@ const ACT = {
       closeDialog();
       const board = await api.staffBoard(0);
       rememberBoard(board);
-      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
+      renderStaffBoard(board, { force: true });
     } catch (err) {
       toast(err.message, 'err');
     }
@@ -1055,6 +1206,7 @@ const ACT = {
   'owner-staff-edit': (id) => {
     const account = (ownerTabData.team?.staff?.staff ?? []).find((s) => s.id === id);
     if (!account) return;
+    clearDrafts('se-name', 'se-username', 'se-role');
     openDialog('mid', ownerStaffDialog(account), `Edit ${account.name}`);
   },
   'owner-mpesa-test': async () => {
@@ -1099,17 +1251,18 @@ const ACT = {
   'owner-delete-area': async (id) => {
     await api.adminDeleteArea(id);
     await refreshPublicData();
-    await afterAdminRender('delivery');
-    toast('Area removed.');
+    await afterAdminRender('pricing');
+    toast('Zone removed.');
   },
   'owner-coupon': async (id) => {
-    const coupon = (ownerTabData.delivery?.coupons?.coupons ?? []).find((c) => c.id === Number(id));
+    const coupon = (ownerTabData.pricing?.coupons ?? []).find((c) => c.id === Number(id));
     await api.adminUpdateCoupon(Number(id), { active: coupon?.active !== 1 });
-    await afterAdminRender('delivery');
+    await afterAdminRender('pricing');
+    toast(coupon?.active === 1 ? 'Coupon paused.' : 'Coupon activated.');
   },
   'owner-delete-coupon': async (id) => {
     await api.adminDeleteCoupon(Number(id));
-    await afterAdminRender('delivery');
+    await afterAdminRender('pricing');
     toast('Coupon deleted.');
   },
   'owner-staff-pause': async (id) => {
@@ -1119,6 +1272,7 @@ const ACT = {
   },
   'owner-staff-pin': (id) => {
     const person = (ownerTabData.team?.staff?.staff ?? []).find((s) => s.id === id);
+    clearDrafts('newpin');
     openDialog(
       'mid',
       `<h2 style="font-size:30px">Reset ${esc(person?.name ?? 'account')}’s password</h2>
@@ -1157,14 +1311,6 @@ const ACT = {
     await afterAdminRender('team');
     toast(`Offline receipts ${offline ? 'allowed' : 'switched off'}.`);
   },
-  'owner-campaign': async (key) => {
-    await api.adminSaveSettings({ campaign: key });
-    await refreshPublicData();
-    renderBanner(currentRoute.name === 'home');
-    renderHeader(currentRoute);
-    await afterAdminRender('campaign');
-    toast('Storefront theme updated for every visitor.');
-  },
   'owner-orders-csv': async () => {
     const csv = await api.adminOrdersCSV({
       status: state.adminFilter.ordersStatus,
@@ -1197,6 +1343,7 @@ const ACT = {
     await afterAdminRender('audit');
   },
   'owner-order-detail': async (id) => {
+    clearOwnerOrderDrafts();
     const detail = await api.adminOrderDetail(id);
     openDialog('mid', ownerOrderDetailDialog(detail), `Order ${id}`);
   },
@@ -1227,17 +1374,10 @@ const ACT = {
     );
   },
 
-  'traction-days': async (days) => {
-    state.adminFilter.tractionDays = Number(days) || 30;
-    await afterAdminRender('marketing');
-  },
-  'traction-refresh': async () => {
-    await afterAdminRender('marketing');
-    toast('Refreshed.');
-  },
   'owner-receipt': (id) => {
     const existing = (ownerTabData.orders?.orders ?? []).find((o) => o.id === id);
     const prefill = existing?.claimed_receipt ?? '';
+    clearDrafts('or-receipt');
     if (prefill) state.drafts['or-receipt'] = prefill;
     openDialog(
       'mid',
@@ -1252,6 +1392,7 @@ const ACT = {
     );
   },
   'owner-dispatch': (id) => {
+    clearDrafts('or-rider-name', 'or-rider-phone');
     openDialog(
       'mid',
       `<h2 style="font-size:30px">Hand ${esc(id)} to a rider</h2>
@@ -1305,22 +1446,24 @@ function focusFirstError() {
 }
 
 async function refreshTracker(id) {
+  const capability = access.get(id) ?? {};
   try {
-    const data = await api.getOrder(id, access.get(id) ?? {});
+    const data = await api.getOrder(id, capability);
     trackedOrder = data.order;
     trackVerifiedPurchaseOnce(data.order);
     if (currentRoute.name === 'track' && $('#main')) {
-      $('#main').innerHTML = trackerView(data.order);
+      $('#main').innerHTML = trackerView(data.order, { token: capability.token });
     }
-  } catch {
-    /* polling will retry */
+  } catch (err) {
+    /* Polling retries, but never fail an explicit action silently. */
+    if (currentRoute.name === 'track') toast(err?.message ?? 'Could not refresh this order.');
   }
 }
 
 async function refreshKitchen() {
   const board = await api.staffBoard(0);
   rememberBoard(board);
-  if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
+  renderStaffBoard(board);
 }
 
 async function submitReview(form) {
@@ -1405,7 +1548,7 @@ const FORM = {
         shareText: val('m-share_text', ''),
       });
       await refreshPublicData();
-      await afterAdminRender('marketing');
+      await afterAdminRender('settings');
       toast('Marketing settings saved.');
     } catch (err) {
       form.querySelectorAll('button').forEach((b) => (b.disabled = false));
@@ -1425,6 +1568,11 @@ const FORM = {
   },
 
   async order(form) {
+    if (bag.dropped()) {
+      toast('Remove the sold-out items from your bag first.', 'err');
+      render();
+      return;
+    }
     const { errors, customer, phone } = validateOrder();
     state.errors = Object.fromEntries(Object.entries(errors).map(([k, v]) => [k, v]));
     if (Object.keys(errors).length) {
@@ -1435,7 +1583,23 @@ const FORM = {
     const placeBtn = document.getElementById('placeOrder');
     if (placeBtn) placeBtn.disabled = true;
     form.querySelectorAll('button').forEach((b) => (b.disabled = true));
-    const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const signature = JSON.stringify([
+      bag.payload(),
+      state.coupon.code,
+      phone,
+      customer['c-area'],
+    ]);
+    if (!pendingOrderRequest || pendingOrderRequest.signature !== signature) {
+      pendingOrderRequest = {
+        signature,
+        id: `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+      };
+    }
+    const requestId = pendingOrderRequest.id;
+    const expectedSubtotal = bag.subtotal();
+    const expectedDiscount = computeCouponDiscount(state.coupon, expectedSubtotal);
+    const expectedArea = (state.boot?.areas ?? []).find((a) => a.name === customer['c-area']);
+    const expectedTotal = Math.max(0, expectedSubtotal - expectedDiscount) + (expectedArea?.fee ?? 0);
     const analyticsItems = bag.live().map((l) => {
       const p = bag.product(l.id);
       return { id: l.id, name: p?.name ?? l.id, price: p?.price ?? 0, qty: l.qty };
@@ -1444,6 +1608,11 @@ const FORM = {
     try {
       const res = await api.createOrder(orderPayload(customer, phone), requestId);
       const order = res.order;
+      pendingOrderRequest = null;
+      const priceChanged = Number(order.total) !== expectedTotal;
+      const couponDropped =
+        res.couponDropped === true ||
+        Boolean(state.coupon.code && expectedDiscount > 0 && Number(order.discount) === 0);
       /* Track unpaid order placement ONLY — Purchase fires strictly after verified payment! */
       trackEvent('OrderPlaced', {
         transactionId: order.id,
@@ -1474,10 +1643,23 @@ const FORM = {
         .forEach((k) => (state.drafts[k] = ''));
       state.errors = {};
       go(`/track/${order.id}?t=${encodeURIComponent(order.trackingToken)}`);
-      toast('Order placed. We’ll cook it fresh and ask for M-Pesa when it’s ready.');
+      if (priceChanged) {
+        toast(
+          `Prices changed while you were ordering. Order ${order.id} total is now ${ksh(order.total)}.`,
+          'err',
+        );
+      } else if (couponDropped) {
+        toast(
+          `That code is no longer available, so ${order.id} was placed without it. Total ${ksh(order.total)}.`,
+          'err',
+        );
+      } else {
+        toast('Order placed. You will receive a message if your order is confirmed.');
+      }
     } catch (err) {
       if (placeBtn) placeBtn.disabled = false;
       form.querySelectorAll('button').forEach((b) => (b.disabled = false));
+      if (err?.status === 409) pendingOrderRequest = null;
       if (err instanceof ApiError && Object.keys(err.fields ?? {}).length) {
         state.errors = err.fields;
         render();
@@ -1591,12 +1773,17 @@ const FORM = {
       if (res.role === 'admin') {
         state.owner = true;
         state.ownerName = res.user?.name ?? 'Administrator';
+        ownerTabData = {};
+        ownerTabSignatures.clear();
         staffSession = null;
         go('/admin/today');
         afterAdminRender('today');
         toast(`Signed in as ${res.user?.name ?? 'Administrator'}.`);
       } else {
         state.owner = false;
+        state.ownerName = null;
+        ownerTabData = {};
+        ownerTabSignatures.clear();
         staffSession = res.user;
         go('/staff');
         resetBoardClock();
@@ -1615,7 +1802,7 @@ const FORM = {
     setStaffQuery(q);
     const board = kitchenBoard();
     if (board) {
-      $('#main').innerHTML = staffDashboardView(board);
+      renderStaffBoard(board, { force: true });
       const input = $('#main [data-bind=staffQuery]');
       if (input) {
         input.focus();
@@ -1639,7 +1826,7 @@ const FORM = {
       toast(res.message ?? `Order ${id} updated.`);
       const board = await api.staffBoard(0);
       rememberBoard(board);
-      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
+      renderStaffBoard(board, { force: true });
     } catch (err) {
       state.errors = err.fields ?? {};
       toast(err.message, 'err');
@@ -1659,7 +1846,7 @@ const FORM = {
       state.errors = {};
       closeDialog();
       toast(res.message ?? `Order ${id} updated.`);
-      await afterAdminRender('orders');
+      await refreshOrderViews();
     } catch (err) {
       state.errors = err.fields ?? {};
       toast(err.message, 'err');
@@ -1688,26 +1875,35 @@ const FORM = {
 
   async pricing(form) {
     const data = ownerTabData.pricing ?? {};
-    const read = (key, fallback) => {
+    const readText = (key, fallback) => {
       const el = form.querySelector(`[data-bind="${key}"]`);
-      const raw = el ? el.value : fallback;
-      const n = Number(raw);
+      return el ? String(el.value).trim() : String(fallback ?? '');
+    };
+    const readNum = (key, fallback) => {
+      const n = Number(readText(key, fallback));
       return Number.isFinite(n) ? n : fallback;
     };
     try {
       const res = await api.adminSavePricing({
-        prices: (data.products ?? []).map((p) => ({ id: p.id, price: read(`price-${p.id}`, p.price) })),
-        fees: (data.areas ?? []).map((a) => ({ id: a.id, fee: read(`fee-${a.id}`, a.fee) })),
+        prices: (data.products ?? []).map((p) => ({
+          id: p.id,
+          price: readNum(`price-${p.id}`, p.price),
+        })),
+        zones: (data.areas ?? []).map((a) => ({
+          id: a.id,
+          name: readText(`zone-name-${a.id}`, a.name),
+          kind: readText(`zone-kind-${a.id}`, a.kind),
+          fee: readNum(`zone-fee-${a.id}`, a.fee),
+        })),
         coupons: (data.coupons ?? []).map((c) => {
-          const kindEl = form.querySelector(`[data-bind="ck-${c.id}"]`);
-          const kind = kindEl ? kindEl.value : c.kind;
-          const value = read(`cv-${c.id}`, c.kind === 'pct' ? c.pct : c.amount);
+          const kind = readText(`ck-${c.id}`, c.kind);
+          const value = readNum(`cv-${c.id}`, c.kind === 'pct' ? c.pct : c.amount);
           return {
             id: c.id,
             kind,
             pct: kind === 'pct' ? value : 0,
             amount: kind === 'fixed' ? value : 0,
-            minSpend: read(`cm-${c.id}`, c.minSpend ?? 0),
+            minSpend: readNum(`cm-${c.id}`, c.minSpend ?? 0),
           };
         }),
       });
@@ -1718,7 +1914,12 @@ const FORM = {
     } catch (err) {
       state.errors = err.fields ?? {};
       toast(err.message, 'err');
-      focusFirstError();
+      reRenderOwner();
+      const first = Object.keys(state.errors)[0] ?? '';
+      const match = first.match(/^(an|af|pp|nc)-(.+)$/);
+      const prefix = { an: 'zone-name', af: 'zone-fee', pp: 'price', nc: 'coupon-value' }[match?.[1]];
+      if (match && prefix) document.getElementById(`i-${prefix}-${match[2]}`)?.focus();
+      else focusFirstError();
     }
   },
 
@@ -1834,6 +2035,9 @@ const FORM = {
         position: Number(val(`po-${id}`, String(existing?.position ?? 0))),
         stock: existing?.stock === 1,
       });
+      ['pn', 'ps', 'pp', 'pd', 'pm', 'pt', 'po'].forEach((prefix) =>
+        delete state.drafts[`${prefix}-${id}`],
+      );
       state.errors = {};
       toast('Product saved.');
       await refreshPublicData();
@@ -1887,33 +2091,14 @@ const FORM = {
     }
   },
 
-  async area(form) {
-    const id = Number(form.dataset.id);
-    try {
-      await api.adminUpdateArea(id, {
-        name: val(`an-${id}`),
-        fee: Number(val(`af-${id}`)),
-        kind: val(`ak-${id}`, 'rider'),
-      });
-      await refreshPublicData();
-      toast('Zone saved.');
-      await afterAdminRender('delivery');
-    } catch (err) {
-      state.errors = err.fields ?? {};
-      toast(err.message, 'err');
-      reRenderOwner();
-      focusFirstError();
-    }
-  },
-
   async newarea() {
     try {
       await api.adminCreateArea(val('na-name'), Number(val('na-fee')), val('na-kind', 'rider'));
       delete state.drafts['na-name'];
       delete state.drafts['na-fee'];
       await refreshPublicData();
-      toast('Area added.');
-      await afterAdminRender('delivery');
+      toast('Zone added.');
+      await afterAdminRender('pricing');
     } catch (err) {
       state.errors = err.fields ?? {};
       toast(err.message, 'err');
@@ -1941,7 +2126,7 @@ const FORM = {
       ['nc-code', 'nc-pct', 'nc-min', 'nc-max', 'nc-exp'].forEach((k) => delete state.drafts[k]);
       state.errors = {};
       toast('Coupon created.');
-      await afterAdminRender('delivery');
+      await afterAdminRender('pricing');
     } catch (err) {
       state.errors = err.fields ?? {};
       toast(err.message, 'err');
@@ -1988,6 +2173,7 @@ const FORM = {
       await api.adminSaveSettings({
         whatsapp: val('k-whatsapp'),
         phone: val('k-phone'),
+        supportPhone: val('k-support-phone'),
         deliveryNote: val('k-delivery-note'),
       });
       state.errors = {};
@@ -2000,21 +2186,6 @@ const FORM = {
       toast(err.message, 'err');
       reRenderOwner();
       focusFirstError();
-    }
-  },
-
-  async campaign() {
-    try {
-      await api.adminSaveSettings({
-        campaignHeadline: val('campaign-headline'),
-        campaignRibbon: val('campaign-ribbon'),
-      });
-      await refreshPublicData();
-      renderBanner(currentRoute.name === 'home');
-      toast('Campaign copy saved.');
-      await afterAdminRender('campaign');
-    } catch (err) {
-      toast(err.message, 'err');
     }
   },
 
@@ -2043,6 +2214,7 @@ const FORM = {
     await api.adminOrderNote(id, val('on-note', ''));
     delete state.drafts['on-note'];
     toast('Note saved.');
+    clearOwnerOrderDrafts();
     const detail = await api.adminOrderDetail(id);
     openDialog('mid', ownerOrderDetailDialog(detail), `Order ${id}`);
   },
@@ -2076,8 +2248,7 @@ const FORM = {
       delete state.drafts['or-receipt'];
       closeDialog();
       toast('Payment recorded.');
-      await afterAdminRender('orders');
-      await afterAdminRender('today');
+      await refreshOrderViews();
     } catch (err) {
       toast(err.message, 'err');
     }
@@ -2095,7 +2266,7 @@ const FORM = {
       delete state.drafts['or-rider-phone'];
       closeDialog();
       toast('Handed to rider.');
-      await afterAdminRender('orders');
+      await refreshOrderViews();
     } catch (err) {
       toast(err.message, 'err');
     }

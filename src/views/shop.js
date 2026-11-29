@@ -3,27 +3,34 @@
  * delivery area → landmark, plus the optional "Save my details on this phone").
  */
 import { state, bag, me, ksh, plural, normalisePhone, computeCouponDiscount } from '../store.js';
+import { paymentFromBoot, paymentTokens } from '../pricing.js';
 import { esc, icon, field, val, qtyBox, emptyBag, productImage, toast } from '../ui.js';
 import { sourcePayload } from '../track-analytics.js';
+
+const paymentCopy = () => paymentTokens(paymentFromBoot(state.boot));
 
 /* -------------------------------------------------------------------------- */
 /* Bag                                                                        */
 /* -------------------------------------------------------------------------- */
 export function bagLines() {
-  const lines = bag.live();
-  if (!lines.length) return '';
-  return lines
-    .map((l) => {
+  if (!bag.lines.length) return '';
+  return bag.lines
+    .map((l, index) => {
       const p = bag.product(l.id);
-      const index = bag.lines.indexOf(l);
-      return `<div class="item">
-        ${productImage(p.img, '')}
-        <p>${esc(p.name)}${l.note ? `<small>${esc(l.note)}</small>` : ''}${
-          p.available ? '' : '<small class="err">Sold out. Remove it to order.</small>'
+      const live = Boolean(p?.available);
+      const name = p?.name ?? 'Item no longer on the menu';
+      return `<div class="item${live ? '' : ' is-unavailable'}">
+        ${productImage(p?.img, '')}
+        <p>${esc(name)}${l.note ? `<small>${esc(l.note)}</small>` : ''}${
+          live ? '' : `<small class="err">${p ? 'Sold out' : 'No longer available'}. Remove it to continue.</small>`
         }</p>
-        <b class="num nowrap">${ksh(p.price * l.qty)}</b>
+        <b class="num nowrap">${live ? ksh(p.price * l.qty) : '—'}</b>
         <span></span>
-        <div class="row">${qtyBox('line', index, l.qty, true)}<button type="button" class="link" data-act="remove" data-arg="${index}">Remove</button></div>
+        <div class="row">${
+          live
+            ? qtyBox('line', index, l.qty, true)
+            : `<span class="muted small">Not counted</span>`
+        }<button type="button" class="link" data-act="remove" data-arg="${index}">Remove</button></div>
       </div>`;
     })
     .join('');
@@ -86,8 +93,13 @@ export function searchResults(query) {
 /* -------------------------------------------------------------------------- */
 export function checkoutView() {
   if (!bag.count()) {
-    return `<div class="wrap page"><header><h1>Checkout</h1><p>Your bag is empty.</p></header>
-      <a class="btn go" href="/order">Pick a pack</a></div>`;
+    const stale = bag.lines.length;
+    return `<div class="wrap page"><header><h1>Checkout</h1>
+      <p>${stale ? 'Everything in your bag is sold out right now.' : 'Your bag is empty.'}</p></header>
+      <div class="row">
+        <a class="btn go" href="/order">Pick a pack</a>
+        ${stale ? '<button type="button" class="btn line" data-act="clear-bag">Clear the sold-out items</button>' : ''}
+      </div></div>`;
   }
 
   const saved = me.defaults();
@@ -96,12 +108,15 @@ export function checkoutView() {
   );
   const inNairobi = c.county === 'Nairobi';
   const areas = state.boot?.areas ?? [];
-  const area = areas.find((a) => a.name === c.area);
+  const area = inNairobi ? areas.find((a) => a.name === c.area) : undefined;
   const subtotal = bag.subtotal();
   const discount = computeCouponDiscount(state.coupon, subtotal);
   const minSpend = Number(state.coupon.minSpend ?? state.coupon.minSubtotal ?? 0);
   const belowMin = Boolean(state.coupon.code && minSpend > 0 && subtotal < minSpend);
   const total = Math.max(0, subtotal - discount) + (area ? area.fee : 0);
+  const dropped = bag.dropped();
+  const pay = paymentFromBoot(state.boot);
+  const payCopy = paymentTokens(pay);
   const GEO = state.GEO ?? {};
   const counties = Object.keys(GEO);
   const f = (k, label, opts = {}) => field(`c-${k}`, label, { value: saved[k], ...opts });
@@ -111,6 +126,32 @@ export function checkoutView() {
       ? `${ksh(state.coupon.amount || state.coupon.value)} off`
       : `${state.coupon.pct || state.coupon.value}% off`;
 
+  const paymentPanel = pay.live
+    ? `<div class="pay-state" role="status">
+         <b>Pay by M-Pesa when your pack is ready</b>
+         <p class="small">Nothing is charged now. When the kitchen packs your order we send an M-Pesa prompt to ${esc(c.phone || 'your phone')}. Enter your M-Pesa PIN on your phone to pay.</p>
+       </div>`
+    : pay.till || pay.paybill
+      ? `<div class="pay-state" role="status">
+           <b>Pay by M-Pesa when your pack is ready</b>
+           <p class="small">Nothing is charged now. When your order is packed your tracking page shows the exact amount and these details:</p>
+           ${
+             pay.till
+               ? `<p class="small">Buy Goods Till <b>${esc(pay.till)}</b></p>`
+               : `<p class="small">Paybill <b>${esc(pay.paybill)}</b>${
+                   state.boot?.settings?.mpesa?.account
+                     ? ` · Account <b>${esc(state.boot.settings.mpesa.account)}</b>`
+                     : ''
+                 }</p>`
+           }
+           ${state.boot?.settings?.mpesa?.instructions ? `<p class="small">${esc(state.boot.settings.mpesa.instructions)}</p>` : ''}
+           <p class="small">Keep your M-Pesa confirmation code — you paste it on the tracking page so the kitchen can verify it.</p>
+         </div>`
+      : `<div class="pay-state" role="status">
+           <b>Payment is arranged after the kitchen confirms your order</b>
+           <p class="small">Nothing is charged now and no payment prompt is sent automatically. The kitchen contacts ${esc(c.phone || 'you')} to confirm the order and arrange M-Pesa payment. Payment is only confirmed once they verify it.</p>
+         </div>`;
+
   return `<div class="wrap page">
   <header>
     <h1>Checkout</h1>
@@ -119,18 +160,25 @@ export function checkoutView() {
     </p>
   </header>
 
+  ${
+    dropped
+      ? `<p class="err-block" role="alert">${plural(dropped, 'item')} in your bag ${dropped === 1 ? 'is' : 'are'} sold out and ${dropped === 1 ? 'is' : 'are'} not counted. Remove ${dropped === 1 ? 'it' : 'them'} below to continue.</p>`
+      : ''
+  }
+
   <div class="cols2">
     <form class="panel fieldsets" id="orderForm" data-form="order" novalidate>
       <h2>Where is it going?</h2>
       <div class="form-grid">
-        ${f('name', 'Full name', { attrs: 'autocomplete="name"' })}
-        ${f('phone', 'M-Pesa phone number', { type: 'tel', hint: '07XX XXX XXX', attrs: 'autocomplete="tel" inputmode="tel"' })}
+        ${f('name', 'Full name', { required: true, attrs: 'autocomplete="name"' })}
+        ${f('phone', 'M-Pesa phone number', { type: 'tel', required: true, hint: '07XX XXX XXX', attrs: 'autocomplete="tel" inputmode="tel"' })}
         ${f('county', 'County', { options: counties.length ? counties : ['Nairobi'], attrs: 'data-rerender' })}
         ${f('constituency', 'Constituency (optional)', {
           options: [['', 'Choose one'], ...(GEO[c.county] ?? []).map((x) => [x, x])],
         })}
         ${f('area', 'Area, estate or pickup point', {
           cls: 'full',
+          required: true,
           options: [
             ['', 'Choose to see the delivery fee'],
             ...areas.map((a) => [
@@ -145,8 +193,8 @@ export function checkoutView() {
             ? ''
             : '<p class="full err-block" role="alert">We deliver across Nairobi only for now. Choose Nairobi County to place this order.</p>'
         }
-        ${f('street', 'Street or building', { cls: 'full', hint: 'Road, building, house number', attrs: 'autocomplete="street-address"' })}
-        ${f('landmark', 'Landmark', { cls: 'full', hint: 'What should the rider look for?' })}
+        ${f('street', 'Street or building', { cls: 'full', required: true, hint: 'Road, building, house number', attrs: 'autocomplete="street-address"' })}
+        ${f('landmark', 'Landmark', { cls: 'full', required: true, hint: 'What should the rider look for?' })}
         ${f('rider', 'Note for the rider (optional)', { cls: 'full', area: true, hint: 'Gate colour, floor, who to ask for', attrs: 'maxlength="200"' })}
       </div>
       <label class="row small" style="gap:10px;cursor:pointer;font-weight:600">
@@ -173,11 +221,12 @@ export function checkoutView() {
       }
       <div class="sum"><span>Delivery</span><span class="num nowrap">${area && inNairobi ? ksh(area.fee) : 'Choose an area'}</span></div>
       <div class="sum total"><span>Total</span><span class="num nowrap">${ksh(total)}</span></div>
-      <button class="btn go wide" form="orderForm" id="placeOrder" ${inNairobi ? '' : 'disabled'}>
-        Place order · pay when ready
+      ${paymentPanel}
+      <button class="btn go wide" form="orderForm" id="placeOrder" ${inNairobi && !dropped ? '' : 'disabled'}>
+        ${dropped ? 'Remove sold-out items first' : `Place order · ${pay.live ? 'pay when ready' : 'no payment now'}`}
       </button>
-      <p class="muted" style="margin-top:14px;text-align:center">Nothing is charged now. We send an M-Pesa prompt when your order is ready.</p>
-      <p class="muted small" style="text-align:center">Only Nairobi delivery for now. Fees are set by the kitchen, not your browser.</p>
+      <p class="muted" style="margin-top:14px;text-align:center">Nothing is charged now. ${esc(payCopy.paymentPromise)}</p>
+      <p class="muted small" style="text-align:center">Only Nairobi delivery for now. Fees and prices are set by the kitchen, then re-checked by the server — never by your browser.</p>
     </aside>
   </div>
 </div>`;

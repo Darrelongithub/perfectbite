@@ -18,11 +18,56 @@ const has = (n) => Number.isFinite(Number(n)) && Number(n) > 0;
 export const money = (n) => `KSh ${Number(n || 0).toLocaleString('en-KE')}`;
 
 /**
+ * How a customer actually pays, in words the site can stand behind.
+ *
+ * There are exactly three real states, and the copy must never promise an
+ * automated prompt that does not exist:
+ *   • live    — Paystack is configured, so an STK prompt is really sent.
+ *   • manual  — no Paystack, but the owner published a Till/Paybill: the
+ *               customer pays by M-Pesa and pastes the code for verification.
+ *   • arrange — neither is configured: the kitchen contacts the customer.
+ *
+ * @param {{live?:boolean,till?:string,paybill?:string}|null} payment
+ */
+export function paymentTokens(payment = null) {
+  const live = payment?.live === true;
+  const till = String(payment?.till ?? '').trim();
+  const paybill = String(payment?.paybill ?? '').trim();
+
+  if (live) {
+    return {
+      paymentSentence:
+        'When your pack is packed we send an M-Pesa prompt to your phone through Paystack; enter your M-Pesa PIN and it is paid. If the prompt expires you can resend it from your tracking page.',
+      paymentPromise: 'We send an M-Pesa prompt when your pack is packed.',
+      paymentShort: 'M-Pesa prompt when ready',
+    };
+  }
+  if (till || paybill) {
+    const where = till
+      ? `M-Pesa Buy Goods Till ${till}`
+      : `M-Pesa Paybill ${paybill}`;
+    return {
+      paymentSentence: `When your pack is packed your tracking page shows the exact amount and the ${where} number. Pay from your phone, then paste the M-Pesa confirmation code there so the kitchen can verify it and release your rider.`,
+      paymentPromise: `You pay by M-Pesa when your pack is packed — the ${where} details appear on your tracking page.`,
+      paymentShort: 'Pay by M-Pesa when ready',
+    };
+  }
+  return {
+    paymentSentence:
+      'Nothing is charged when you order. When your pack is packed the kitchen contacts you on the phone number you ordered with to arrange M-Pesa payment; payment is only confirmed once the kitchen has verified it.',
+    paymentPromise:
+      'Nothing is charged now. The kitchen confirms your order, then arranges M-Pesa payment with you directly.',
+    paymentShort: 'Pay by M-Pesa after confirmation',
+  };
+}
+
+/**
  * Build the replacement map from live rows.
  * @param {{price:number}[]} products
  * @param {{fee:number,kind?:string}[]} areas
+ * @param {{live?:boolean,till?:string,paybill?:string}|null} payment
  */
-export function pricingTokens(products = [], areas = []) {
+export function pricingTokens(products = [], areas = [], payment = null) {
   const prices = products.map((p) => Number(p.price)).filter(has);
   const riderFees = areas
     .filter((a) => a.kind !== 'pickup')
@@ -60,7 +105,8 @@ export function pricingTokens(products = [], areas = []) {
         ? 'priced daily'
         : priceFrom === priceTo
           ? `priced at ${money(priceFrom)}`
-          : `${money(priceFrom)}–${money(priceTo).replace(/^KSh\s?/, '')}`
+          : `${money(priceFrom)}–${money(priceTo).replace(/^KSh\s?/, '')}`,
+    ...paymentTokens(payment)
   };
 }
 
@@ -92,5 +138,14 @@ export function resolveLanding(page, tokens) {
       h2: fillPricing(s.h2, tokens),
       body: fillPricing(s.body, tokens)
     }))
+  };
+}
+
+/** Read the payment state from `/api/bootstrap` without guessing. */
+export function paymentFromBoot(boot) {
+  return {
+    live: boot?.paystackLive === true,
+    till: boot?.settings?.mpesa?.till ?? '',
+    paybill: boot?.settings?.mpesa?.paybill ?? ''
   };
 }

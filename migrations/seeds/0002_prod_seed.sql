@@ -54,6 +54,7 @@ INSERT OR IGNORE INTO areas (name, fee, kind, position, active, updated_at) VALU
 INSERT OR IGNORE INTO settings (key, value, is_public, updated_at) VALUES
   ('whatsapp',               '',                                          1, 1730000000000),
   ('phone',                  '',                                          1, 1730000000000),
+  ('support_phone',          '',                                          1, 1730000000000),
   ('offline',                '0',                                         0, 1730000000000),
   ('mpesa_till',             '',                                          1, 1730000000000),
   ('mpesa_paybill',          '',                                          1, 1730000000000),

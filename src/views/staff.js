@@ -81,6 +81,18 @@ const overdueBadge = (o) =>
     ? `<span class="badge bad" title="Expected by ${clock(o.expectedAt)}">Overdue ${o.minutesOverdue}m</span>`
     : '';
 
+const fmtDateTime = (t) =>
+  t
+    ? new Date(t).toLocaleString('en-KE', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      })
+    : '';
+
 const customerBlock = (o) => `<div class="order-who">
     <b>${esc(o.customer.name)}</b>
     <a href="tel:${esc(o.customer.phone)}" class="num">${esc(o.customer.phone)}</a>
@@ -280,21 +292,28 @@ export function staffOrderDialog(detail) {
   const o = detail.order;
   const events = detail.events ?? [];
   const locked = Boolean(o.cancelled) || o.status === 5;
+  /*
+   * Only offer transitions the server will actually accept. Status 3 is set by
+   * a verified M-Pesa payment or the owner recording a receipt, never from this
+   * menu; 4 and 5 need that paid receipt first; cancellation is only possible
+   * while an order is unpaid.
+   */
   const options = [
     ['0', 'Pending'],
     ['1', 'Accepted / Preparing'],
     ['2', 'Ready — awaiting payment'],
-    ['3', 'Payment confirmed (M-Pesa / owner only)'],
-    ['4', 'Out for delivery'],
-    ['5', 'Completed'],
-    ['cancelled', 'Cancelled'],
+    ...(o.paid ? [['4', 'Out for delivery'], ['5', 'Completed']] : []),
+    ...(!o.paid ? [['cancelled', 'Cancelled (unpaid only)']] : []),
   ];
+  if (!options.some(([value]) => Number(value) === o.status)) {
+    options.splice(2, 0, [String(o.status), `Current: ${o.statusLabel ?? o.status}`]);
+  }
 
   return `<div class="order-detail">
     <header class="order-detail-head">
       <div>
         <h2>Order ${esc(o.id)}</h2>
-        <p class="muted small">Placed ${clock(o.createdAt)} · ${since(o.createdAt)}${
+        <p class="muted small">Placed ${fmtDateTime(o.createdAt)} · ${since(o.createdAt)}${
           o.expectedAt ? ` · expected by ${clock(o.expectedAt)}` : ''
         }</p>
       </div>
@@ -377,7 +396,11 @@ export function staffOrderDialog(detail) {
             </div>
             <div class="row">
               <button class="btn go sm">Save status</button>
-              <span class="muted small">Payment is only confirmed by M-Pesa or the owner recording a receipt.</span>
+              <span class="muted small">${
+                o.paid
+                  ? 'Paid — you can dispatch or complete this order.'
+                  : 'Not paid yet. Payment is confirmed by M-Pesa or the owner recording a receipt; until then dispatch and completion stay locked.'
+              }</span>
             </div>
           </form>`
     }
@@ -408,14 +431,15 @@ export const OWNER_NAV = [
     items: [
       ['today', 'Overview', 'grid'],
       ['orders', 'Orders', 'bag'],
+      ['reviews', 'Reviews', 'star'],
+      ['leads', 'Leads', 'inbox'],
     ],
   },
   {
     label: 'Catalogue',
     items: [
       ['menu', 'Menu & stock', 'menu'],
-      ['pricing', 'Pricing', 'tag'],
-      ['delivery', 'Delivery & coupons', 'truck'],
+      ['pricing', 'Pricing & delivery', 'tag'],
     ],
   },
   {
@@ -423,15 +447,6 @@ export const OWNER_NAV = [
     items: [
       ['team', 'Staff accounts', 'users'],
       ['mpesa', 'M-Pesa', 'wallet'],
-    ],
-  },
-  {
-    label: 'Growth',
-    items: [
-      ['campaign', 'Campaign', 'spark'],
-      ['reviews', 'Reviews', 'star'],
-      ['marketing', 'Marketing', 'chart'],
-      ['leads', 'Leads', 'inbox'],
     ],
   },
   {
@@ -546,6 +561,7 @@ let pollTimer = null;
 let resumeHandler = null;
 let boardSince = 0;
 let boardFailures = 0;
+let pollGeneration = 0;
 
 let latestBoard = null;
 export const rememberBoard = (board) => {
@@ -554,6 +570,7 @@ export const rememberBoard = (board) => {
 export const currentBoard = () => latestBoard;
 
 export function stopStaffPolling() {
+  pollGeneration += 1;
   if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
   if (resumeHandler) {
@@ -564,9 +581,11 @@ export function stopStaffPolling() {
 
 export function startStaffPolling(fetchBoard, onBoard, onError) {
   stopStaffPolling();
+  const generation = pollGeneration;
   boardFailures = 0;
 
   const tick = async () => {
+    if (generation !== pollGeneration) return;
     if (document.hidden) {
       pollTimer = setTimeout(tick, POLL_MS);
       return;
@@ -574,10 +593,12 @@ export function startStaffPolling(fetchBoard, onBoard, onError) {
     let delay = POLL_MS;
     try {
       const board = await fetchBoard(boardSince);
+      if (generation !== pollGeneration) return;
       if (board?.serverTime) boardSince = board.serverTime;
       boardFailures = 0;
       onBoard(board);
     } catch (err) {
+      if (generation !== pollGeneration) return;
       onError?.(err);
       if (err?.status === 401) {
         stopStaffPolling();
@@ -586,13 +607,14 @@ export function startStaffPolling(fetchBoard, onBoard, onError) {
       boardFailures += 1;
       delay = Math.min(POLL_MS * 2 ** boardFailures, POLL_MAX_MS);
     }
+    if (generation !== pollGeneration) return;
     pollTimer = setTimeout(tick, delay);
   };
 
   tick();
 
   resumeHandler = () => {
-    if (!document.hidden && pollTimer) {
+    if (generation === pollGeneration && !document.hidden && pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = setTimeout(tick, 150);
     }

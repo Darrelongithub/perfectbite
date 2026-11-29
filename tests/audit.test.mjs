@@ -22,6 +22,7 @@ import { createHmac } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseHTML } from 'linkedom';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = process.env.PB_BASE ?? 'http://127.0.0.1:8788';
@@ -960,6 +961,30 @@ describe('the client does not accumulate work it never stops', () => {
       track.stopPolling();
     } finally {
       Object.assign(globalThis, saved);
+    }
+  });
+
+  test('an untouched prefilled field submits what the user can see', async () => {
+    /*
+     * `val()` used to read only the typed draft. A staff member who opened an
+     * order and pressed "Update status" without changing the select submitted
+     * an empty status; saving a staff name without editing it wiped the name.
+     */
+    const saved = globalThis.document;
+    const { document } = parseHTML(
+      '<select id="i-st-PB-1"><option value="0">0</option><option value="2" selected>2</option></select>' +
+      '<input id="i-se-name" value="Cook A">'
+    );
+    globalThis.document = document;
+    try {
+      const { val } = await import('../src/ui.js');
+      assert.equal(val('st-PB-1'), '2', 'select must submit its selected option');
+      assert.equal(val('se-name'), 'Cook A', 'prefilled text must survive an untouched save');
+      assert.equal(val('missing', 'fallback'), 'fallback');
+      document.getElementById('i-se-name').value = 'Cook B';
+      assert.equal(val('se-name'), 'Cook B');
+    } finally {
+      globalThis.document = saved;
     }
   });
 

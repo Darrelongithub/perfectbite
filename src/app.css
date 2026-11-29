@@ -785,3 +785,18 @@ table.compare tr:last-child th,table.compare tr:last-child td{border-bottom:0}
 .price-sub{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:18px 0 4px}
 .pricing-save{position:sticky;bottom:0;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px 18px;box-shadow:0 -10px 30px -24px #34100c99;z-index:5}
 .pricing-save p{margin-top:2px}
+
+/* Pricing admin: zone editor rows (single source for delivery fees) */
+.price-zone>span:first-child{flex-direction:row;align-items:center;gap:8px;flex:1;min-width:240px}
+.zone-name input{min-height:42px;border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:0 10px;font-weight:600;width:180px;max-width:100%;min-width:0}
+.zone-name select{min-height:42px;border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:0 8px;font-size:14px;max-width:100%}
+.price-input input{max-width:100%}
+.coupon-inputs{max-width:100%}
+@media (max-width:720px){
+  .price-row{align-items:flex-start}
+  .price-zone>span:first-child{flex:1 1 100%;flex-wrap:wrap}
+  .zone-name input{flex:1 1 160px;width:auto}
+  .price-zone>span:last-child{width:100%;justify-content:space-between}
+  .price-input input{width:104px}
+  .pricing-save{position:static}
+}

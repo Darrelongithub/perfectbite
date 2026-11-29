@@ -93,7 +93,7 @@ runbooks, and D1 backup/recovery procedures live in **[OPERATIONS.md](./OPERATIO
 ## Repository layout
 
 ```
-src/                        storefront & portals (vanilla ES modules, ~149 KB bundled)
+src/                        storefront & portals (vanilla ES modules, ~177 KB bundled)
   main.js                   boot, session hydration, routing, actions & form handlers
   views/                    chrome, marketing, home, shop, track, staff, admin
   app.css                   design system & responsive layout

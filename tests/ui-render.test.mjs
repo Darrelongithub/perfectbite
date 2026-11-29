@@ -46,7 +46,7 @@ async function serverUp() {
  * patch THAT in place (assigning a new object breaks the proxy), then evaluate
  * the bundle with the globals rebound to it — which is what a <script> tag does.
  */
-async function renderRoute(path, { viewportWidth = 1280, hash = '' } = {}) {
+async function renderRoute(path, { viewportWidth = 1280, hash = '', cookies = '' } = {}) {
   const shell = await (await fetch(`${BASE}${path}`)).text();
   const { window, document } = parseHTML(shell);
   const errors = [];
@@ -87,7 +87,13 @@ async function renderRoute(path, { viewportWidth = 1280, hash = '' } = {}) {
       pushState: (_a, _b, u) => (window.__nav ??= []).push('PUSH ' + u.slice(0, 4)),
       replaceState: (_a, _b, u) => (window.__nav ??= []).push('REPLACE ' + u.slice(0, 4))
     },
-    fetch: (input, init) => realFetch(new URL(String(input), BASE), init)
+    fetch: (input, init = {}) => {
+      const target = new URL(String(input), BASE);
+      if (cookies && target.origin === new URL(BASE).origin) {
+        init = { ...init, headers: { ...(init.headers ?? {}), cookie: cookies } };
+      }
+      return realFetch(target, init);
+    }
   });
   // `navigator` is passed to the bundle as a plain argument below: redefining it
   // on linkedom's window proxy recurses forever.
@@ -157,6 +163,26 @@ async function renderRoute(path, { viewportWidth = 1280, hash = '' } = {}) {
     html: () => document.getElementById('main')?.innerHTML ?? '',
     text: () => document.getElementById('main')?.textContent ?? ''
   };
+}
+
+/** Sign in against the live server and return the session cookie header. */
+const sessionCookies = new Map();
+async function sessionCookie(username, password) {
+  if (sessionCookies.has(username)) return sessionCookies.get(username);
+  const res = await fetch(`${BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username, password })
+  });
+  assert.equal(res.status, 200, `login failed for ${username}`);
+  const raw = res.headers.getSetCookie?.() ?? [res.headers.get('set-cookie') ?? ''];
+  // Sign-in also clears the other role's cookie; keep only the live one.
+  const cookie = raw
+    .map(part => part.split(';')[0])
+    .filter(pair => pair && !pair.endsWith('='))
+    .join('; ');
+  sessionCookies.set(username, cookie);
+  return cookie;
 }
 
 const hasServer = await serverUp();
@@ -282,6 +308,140 @@ describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE}
     assert.ok(markup.includes('Sign in'));
     assert.ok(markup.includes('Password or PIN'));
     assert.deepEqual(errors, []);
+  });
+
+  test('signed-in admin sees consolidated pricing, not the removed Growth tabs', async () => {
+    const cookies = await sessionCookie('admin', '0000');
+    const { html, document, errors } = await renderRoute('/admin/pricing', { cookies });
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline && !html().includes('Save pricing')) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const markup = html();
+    assert.ok(markup.includes('Save pricing'), 'pricing save control should render');
+    assert.ok(markup.includes('Menu prices'), 'menu prices section missing');
+    assert.ok(document.querySelectorAll('[data-bind^="zone-name-"]').length >= 20, 'every zone needs a fee row');
+    assert.ok(markup.includes('data-form="newarea"'), 'add-zone form missing');
+    assert.ok(markup.includes('data-form="newcoupon"'), 'create-coupon form missing');
+    assert.ok(markup.includes('Get Help') === false, 'pricing tab must not borrow settings copy');
+    const nav = document.querySelector('.dash-side')?.textContent ?? '';
+    assert.ok(nav.includes('Pricing & delivery'));
+    for (const gone of ['Campaign', 'Marketing', 'Delivery & coupons']) {
+      assert.ok(!nav.includes(gone), `${gone} must be gone from admin navigation`);
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test('the pricing form saves a changed menu price through the real handler', async () => {
+    const cookies = await sessionCookie('admin', '0000');
+    const before = await (await fetch(`${BASE}/api/admin/pricing`, { headers: { cookie: cookies } })).json();
+    const original = before.products.find(p => p.id === 'classic').price;
+    const { window, document, errors } = await renderRoute('/admin/pricing', { cookies });
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline && !document.querySelector('form[data-form="pricing"]')) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const form = document.querySelector('form[data-form="pricing"]');
+    assert.ok(form, 'pricing form missing');
+    const input = form.querySelector('[data-bind="price-classic"]');
+    assert.ok(input, 'classic price input missing');
+    input.value = String(original + 5);
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 700));
+    const after = await (await fetch(`${BASE}/api/admin/pricing`, { headers: { cookie: cookies } })).json();
+    const saved = after.products.find(p => p.id === 'classic').price;
+    try {
+      assert.equal(saved, original + 5, 'the edited price should reach D1');
+    } finally {
+      await fetch(`${BASE}/api/admin/pricing`, {
+        method: 'PUT',
+        headers: { cookie: cookies, 'content-type': 'application/json' },
+        body: JSON.stringify({ prices: [{ id: 'classic', price: original }] })
+      });
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test('settings owns the Get Help number and analytics, not Growth tabs', async () => {
+    const cookies = await sessionCookie('admin', '0000');
+    const { html, document, errors } = await renderRoute('/admin/settings', { cookies });
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline && !document.getElementById('i-k-support-phone')) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok(document.getElementById('i-k-support-phone'), 'Get Help number field missing');
+    assert.ok(document.querySelector('form[data-form="marketing"]'), 'analytics form missing');
+    assert.ok(html().includes('Get Help contact number'));
+    assert.ok(!html().includes('Campaign theme'), 'campaign controls belong to the removed Growth section');
+    assert.deepEqual(errors, []);
+  });
+
+  test('saving an untouched prefilled product keeps every field', async () => {
+    const cookies = await sessionCookie('admin', '0000');
+    const before = await (await fetch(`${BASE}/api/admin/products`, { headers: { cookie: cookies } })).json();
+    const product = before.products[0];
+    const { window, document, errors } = await renderRoute('/admin/menu', { cookies });
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline && !document.querySelector('form[data-form="product"]')) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const form = document.querySelector('form[data-form="product"]');
+    assert.ok(form, 'product form missing');
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 600));
+    const after = await (await fetch(`${BASE}/api/admin/products`, { headers: { cookie: cookies } })).json();
+    const saved = after.products.find(p => p.id === product.id);
+    assert.ok(saved, 'product disappeared');
+    for (const key of ['name', 'short', 'price', 'description', 'meat', 'tone', 'position']) {
+      assert.equal(saved[key], product[key], `${key} changed when the form was only opened and saved`);
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test('signed-in staff sees the live board with actionable orders', async () => {
+    const cookies = await sessionCookie('cook', '1111');
+    const { window, html, document, errors } = await renderRoute('/staff', { cookies });
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline && !document.querySelector('[data-act="staff-open"]')) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const markup = html();
+    assert.ok(markup.includes('Live orders'), 'staff board missing');
+    assert.ok(document.querySelectorAll('[data-act="staff-filter"]').length >= 4, 'filters missing');
+    /* The demo board opens on incoming orders, which may legitimately be empty.
+       Switch to Active and prove the filtered list is actionable. */
+    document.querySelector('[data-act="staff-filter"][data-arg="active"]')?.click();
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.ok(document.querySelectorAll('[data-act="staff-open"]').length > 0, 'orders need an open action');
+    assert.ok(html().includes('Update status') === false, 'board itself is not a dialog');
+
+    /* Open one order and submit the untouched status select. It must submit the
+       visible current status, not an empty value. */
+    document.querySelector('[data-act="staff-open"]').click();
+    const dialogDeadline = Date.now() + 2000;
+    while (Date.now() < dialogDeadline && !document.querySelector('form[data-form="staffstatus"]')) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const statusForm = document.querySelector('form[data-form="staffstatus"]');
+    assert.ok(statusForm, 'order dialog missing');
+    const statusSelect = statusForm.querySelector('select');
+    assert.ok(statusSelect?.value !== '', 'status select must carry the current status');
+    statusForm.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.ok(!(document.getElementById('toast')?.className ?? '').includes('err'), 'status submit failed');
+    assert.deepEqual(errors, []);
+  });
+
+  test('old Growth URLs land on their consolidated replacement', async () => {
+    const cookies = await sessionCookie('admin', '0000');
+    const { window, document } = await renderRoute('/admin/marketing', { cookies });
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const nav = window.__nav ?? [];
+    assert.ok(
+      nav.some(entry => entry.includes('/adm')),
+      `marketing should redirect, saw ${JSON.stringify(nav)}`
+    );
   });
 
   test('legacy hash links are rewritten to clean paths', async () => {

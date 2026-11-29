@@ -330,10 +330,9 @@ export function ownerOrderDetailDialog(detail) {
                    ['0', 'Pending'],
                    ['1', 'Accepted / Preparing'],
                    ['2', 'Ready — awaiting payment'],
-                   ['3', 'Payment confirmed (M-Pesa / receipt only)'],
-                   ['4', 'Out for delivery'],
-                   ['5', 'Completed'],
-                   ['cancelled', 'Cancelled'],
+                   ...(raw.status === 3 ? [['3', 'Current: Payment confirmed']] : []),
+                   ...(raw.receipt ? [['4', 'Out for delivery'], ['5', 'Completed']] : []),
+                   ...(!raw.receipt ? [['cancelled', 'Cancelled (unpaid only)']] : []),
                  ],
                })}
                ${field('ost-rider', 'Rider name (dispatch)', { value: raw.rider_name ?? '' })}
@@ -501,108 +500,6 @@ export function ownerMenu(data = {}) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Delivery and coupons                                                       */
-/* -------------------------------------------------------------------------- */
-export function ownerDelivery(areasData, couponData) {
-  const areas = areasData?.areas ?? [];
-  const coupons = couponData?.coupons ?? [];
-  const cKind = state.drafts['nc-kind'] ?? 'pct';
-
-  return `<div class="grid2">
-    <section class="panel">
-      <h2>Delivery zones &amp; fees</h2>
-      <p class="muted small" style="margin-bottom:12px">${areas.length} active zones. Fees are re-checked server-side at checkout.</p>
-      <div style="max-height:560px;overflow:auto">
-      ${areas
-        .map(
-          (a) => `<form class="line-row" data-form="area" data-id="${esc(a.id)}" novalidate>
-            <div class="form-grid" style="flex:1;min-width:220px">
-              ${field(`an-${a.id}`, 'Zone name', { value: a.name })}
-              ${field(`af-${a.id}`, 'Fee (KSh)', { type: 'number', value: a.fee, attrs: 'min="0"' })}
-              ${field(`ak-${a.id}`, 'Type', {
-                value: a.kind,
-                options: [
-                  ['rider', 'Rider delivery'],
-                  ['pickup', 'Pickup point'],
-                ],
-              })}
-            </div>
-            <div class="row">
-              <button class="btn line sm">Save</button>
-              ${btn('owner-delete-area', 'Remove', 'line sm', a.id, areas.length < 2 ? 'disabled' : '')}
-            </div>
-          </form>`,
-        )
-        .join('')}
-      </div>
-      <form class="stack" data-form="newarea" novalidate style="margin-top:20px;align-items:stretch">
-        <h3>Add zone</h3>
-        ${field('na-name', 'New estate or Pickup Mtaani point')}
-        <div class="form-grid">
-          ${field('na-fee', 'Fee in KSh', { type: 'number', attrs: 'min="0"' })}
-          ${field('na-kind', 'Type', {
-            options: [
-              ['rider', 'Rider delivery'],
-              ['pickup', 'Pickup point'],
-            ],
-          })}
-        </div>
-        <button class="btn go sm">Add area</button>
-      </form>
-    </section>
-
-    <section class="panel">
-      <h2>Coupons</h2>
-      <p class="muted small" style="margin-bottom:12px">Supports percentage or fixed-KSh discounts, minimum spend, usage limits, and expiry dates.</p>
-      ${
-        coupons
-          .map((c) => {
-            const desc = c.kind === 'fixed' ? `${ksh(c.amount)} off` : `${c.pct}% off`;
-            const rules = [
-              c.maxUses ? `${c.uses}/${c.maxUses} used` : `${c.uses} used`,
-              c.minSpend > 0 ? `min ${ksh(c.minSpend)}` : '',
-              c.expiresAt ? `expires ${fmtDate(c.expiresAt)}` : '',
-            ]
-              .filter(Boolean)
-              .join(' · ');
-            return `<div class="line-row">
-              <span><b>${esc(c.code)}</b> · ${esc(desc)}<br><span class="muted small">${esc(rules)}</span></span>
-              <span class="row">
-                ${toggle('owner-coupon', c.id, c.active === 1, 'Active', 'Paused', c.code)}
-                ${btn('owner-delete-coupon', 'Delete', 'line sm', c.id)}
-              </span>
-            </div>`;
-          })
-          .join('') || '<p class="muted">No coupons yet.</p>'
-      }
-      <form class="stack" data-form="newcoupon" novalidate style="margin-top:20px;align-items:stretch">
-        <h3>Create coupon</h3>
-        <div class="form-grid">
-          ${field('nc-code', 'Code', { attrs: 'maxlength="20" autocapitalize="characters"' })}
-          ${field('nc-kind', 'Discount type', {
-            value: cKind,
-            options: [
-              ['pct', 'Percentage (%)'],
-              ['fixed', 'Fixed amount (KSh)'],
-            ],
-            attrs: 'data-rerender',
-          })}
-          ${field(
-            'nc-pct',
-            cKind === 'fixed' ? 'Fixed discount (KSh)' : 'Percent off (1–90%)',
-            { type: 'number', attrs: cKind === 'fixed' ? 'min="10" max="100000"' : 'min="1" max="90"' },
-          )}
-          ${field('nc-min', 'Minimum subtotal (KSh, optional)', { type: 'number', attrs: 'min="0"' })}
-          ${field('nc-max', 'Maximum uses (optional)', { type: 'number', attrs: 'min="1"' })}
-          ${field('nc-exp', 'Expiry date (optional)', { type: 'date' })}
-        </div>
-        <button class="btn go sm">Create coupon</button>
-      </form>
-    </section>
-  </div>`;
-}
-
-/* -------------------------------------------------------------------------- */
 /* Staff                                                                      */
 /* -------------------------------------------------------------------------- */
 export function ownerTeam(staffData) {
@@ -689,14 +586,49 @@ export function ownerPricing(data = {}) {
   const rider = areas.filter((a) => a.kind !== 'pickup');
   const pickup = areas.filter((a) => a.kind === 'pickup');
 
-  const feeRow = (a) => `<div class="price-row">
+  const priceRow = (p) => `<div class="price-row">
       <span>
-        <b>${esc(a.name)}</b>
-        <small class="muted">${a.kind === 'pickup' ? 'Pickup point' : 'Delivery estate'}</small>
+        <b>${esc(p.name)}</b>
+        <small class="muted">${esc(p.short)} · ${p.stock === 1 ? 'In stock' : 'Sold out'}${p.meat ? ` · ${esc(p.meat)}` : ''}</small>
       </span>
       <span class="price-input">
         <span class="muted small">KSh</span>
-        <input type="number" inputmode="numeric" min="0" step="1" data-bind="fee-${a.id}" value="${Number(a.fee)}" aria-label="${esc(a.name)} delivery fee">
+        <input id="i-price-${esc(p.id)}" type="number" inputmode="numeric" min="1" step="1" data-bind="price-${esc(p.id)}" value="${Number(p.price)}" aria-label="${esc(p.name)} price">
+      </span>
+    </div>`;
+
+  const zoneRow = (a) => `<div class="price-row price-zone">
+      <span class="zone-name">
+        <input id="i-zone-name-${a.id}" data-bind="zone-name-${a.id}" value="${esc(a.name)}" aria-label="${esc(a.name)} zone name" maxlength="60">
+        <select id="i-zone-kind-${a.id}" data-bind="zone-kind-${a.id}" aria-label="${esc(a.name)} zone type">
+          <option value="rider" ${a.kind !== 'pickup' ? 'selected' : ''}>Delivery estate</option>
+          <option value="pickup" ${a.kind === 'pickup' ? 'selected' : ''}>Pickup point</option>
+        </select>
+      </span>
+      <span class="row" style="gap:8px">
+        <span class="price-input">
+          <span class="muted small">KSh</span>
+          <input id="i-zone-fee-${a.id}" type="number" inputmode="numeric" min="0" step="1" data-bind="zone-fee-${a.id}" value="${Number(a.fee)}" aria-label="${esc(a.name)} fee">
+        </span>
+        ${btn('owner-delete-area', 'Remove', 'line sm', a.id, areas.length < 2 ? 'disabled' : '')}
+      </span>
+    </div>`;
+
+  const couponRow = (c) => `<div class="price-row">
+      <span>
+        <b>${esc(c.code)}</b>
+        <small class="muted">${c.active === 1 ? 'Active' : 'Paused'}${c.maxUses ? ` · ${c.uses ?? 0}/${c.maxUses} uses` : ''}${c.expiresAt ? ` · expires ${fmtDate(c.expiresAt)}` : ''}</small>
+      </span>
+      <span class="coupon-inputs">
+        <select id="i-coupon-kind-${c.id}" data-bind="ck-${c.id}" aria-label="${esc(c.code)} discount type">
+          <option value="pct" ${c.kind === 'pct' ? 'selected' : ''}>% off</option>
+          <option value="fixed" ${c.kind === 'fixed' ? 'selected' : ''}>KSh off</option>
+        </select>
+        <input id="i-coupon-value-${c.id}" type="number" min="1" step="1" data-bind="cv-${c.id}" value="${Number(c.kind === 'pct' ? c.pct : c.amount)}" aria-label="${esc(c.code)} discount value">
+        <span class="muted small">min</span>
+        <input id="i-coupon-min-${c.id}" type="number" min="0" step="1" data-bind="cm-${c.id}" value="${Number(c.minSpend ?? 0)}" aria-label="${esc(c.code)} minimum spend">
+        ${btn('owner-coupon', c.active === 1 ? 'Pause' : 'Activate', 'line sm', c.id)}
+        ${btn('owner-delete-coupon', 'Delete', 'line sm', c.id)}
       </span>
     </div>`;
 
@@ -705,7 +637,7 @@ export function ownerPricing(data = {}) {
       <div class="row between" style="flex-wrap:wrap;gap:10px;margin-bottom:6px">
         <div>
           <h2 style="margin:0">Pricing</h2>
-          <p class="muted small">One save updates the menu, the delivery fee, checkout and every new order. Orders already placed keep the prices and fee recorded when they were placed.</p>
+          <p class="muted small">The one place for every amount the shop charges. One save updates the storefront, checkout and every new order. Orders already placed keep the prices and fee recorded when they were placed.</p>
         </div>
         <span class="badge ok">Live source · ${esc(data.source ?? 'D1')}</span>
       </div>
@@ -719,67 +651,28 @@ export function ownerPricing(data = {}) {
 
     <form data-form="pricing" novalidate class="dash-section">
       <section class="panel">
-        <div class="row between" style="margin-bottom:6px">
+        <div class="row between" style="margin-bottom:6px;flex-wrap:wrap;gap:8px">
           <h2 style="margin:0">Menu prices</h2>
-          <a class="link small" href="/admin/menu">Descriptions, photos &amp; availability →</a>
+          <a class="link small" href="/admin/menu">Create a product, edit descriptions &amp; photos →</a>
         </div>
-        <p class="muted small">The same <code>products.price</code> the server charges at checkout. Changing a price here updates the storefront immediately.</p>
-        ${products
-          .map(
-            (p) => `<div class="price-row">
-              <span>
-                <b>${esc(p.name)}</b>
-                <small class="muted">${esc(p.short)} · ${p.stock === 1 ? 'In stock' : 'Sold out'}${p.meat ? ` · ${esc(p.meat)}` : ''}</small>
-              </span>
-              <span class="price-input">
-                <span class="muted small">KSh</span>
-                <input type="number" inputmode="numeric" min="1" step="1" data-bind="price-${esc(p.id)}" value="${Number(p.price)}" aria-label="${esc(p.name)} price">
-              </span>
-            </div>`,
-          )
-          .join('') || '<p class="muted">No products yet.</p>'}
+        <p class="muted small">The same <code>products.price</code> the server charges at checkout. A new product's price is set when you create it in the menu.</p>
+        ${products.map(priceRow).join('') || '<p class="muted">No products yet. Create one in the menu.</p>'}
       </section>
 
       <section class="panel">
-        <div class="row between" style="margin-bottom:6px">
-          <h2 style="margin:0">Delivery &amp; pickup fees</h2>
-          <a class="link small" href="/admin/delivery">Add or remove zones →</a>
-        </div>
-        <p class="muted small">Each estate's fee is charged at checkout exactly as entered. Pickup points are marked separately and never charged as delivery.</p>
-        ${rider.map(feeRow).join('') || '<p class="muted">No delivery zones.</p>'}
-        ${pickup.length ? `<h3 class="price-sub">Pickup</h3>${pickup.map(feeRow).join('')}` : ''}
+        <h2>Delivery &amp; pickup fees</h2>
+        <p class="muted small">Each zone's fee is the amount the server charges at checkout for that estate or pickup point. Rename a zone, change its type or remove it here — there is no second fee control anywhere else.</p>
+        ${rider.map(zoneRow).join('') || '<p class="muted">No delivery zones. Add one below.</p>'}
+        ${pickup.length ? `<h3 class="price-sub">Pickup</h3>${pickup.map(zoneRow).join('')}` : ''}
       </section>
 
-      ${
-        coupons.length
-          ? `<section class="panel">
-              <div class="row between" style="margin-bottom:6px">
-                <h2 style="margin:0">Discounts</h2>
-                <a class="link small" href="/admin/delivery">Create or delete codes →</a>
-              </div>
-              <p class="muted small">Percentage or fixed-KSh discounts, with their minimum spend. These are the values the server applies to a cart.</p>
-              ${coupons
-                .map(
-                  (c) => `<div class="price-row">
-                    <span>
-                      <b>${esc(c.code)}</b>
-                      <small class="muted">${c.active === 1 ? 'Active' : 'Paused'} · min spend control below${c.maxUses ? ` · ${c.uses ?? 0}/${c.maxUses} uses` : ''}</small>
-                    </span>
-                    <span class="coupon-inputs">
-                      <select data-bind="ck-${c.id}" aria-label="${esc(c.code)} discount type">
-                        <option value="pct" ${c.kind === 'pct' ? 'selected' : ''}>% off</option>
-                        <option value="fixed" ${c.kind === 'fixed' ? 'selected' : ''}>KSh off</option>
-                      </select>
-                      <input type="number" min="1" step="1" data-bind="cv-${c.id}" value="${Number(c.kind === 'pct' ? c.pct : c.amount)}" aria-label="${esc(c.code)} discount value">
-                      <span class="muted small">min</span>
-                      <input type="number" min="0" step="1" data-bind="cm-${c.id}" value="${Number(c.minSpend ?? 0)}" aria-label="${esc(c.code)} minimum spend">
-                    </span>
-                  </div>`,
-                )
-                .join('')}
-            </section>`
-          : ''
-      }
+      <section class="panel">
+        <div class="row between" style="margin-bottom:6px;flex-wrap:wrap;gap:8px">
+          <h2 style="margin:0">Discount codes</h2>
+          <span class="muted small">${coupons.length ? 'Value and minimum spend are charged by the server.' : 'No codes yet.'}</span>
+        </div>
+        ${coupons.map(couponRow).join('') || '<p class="muted">No discount codes. Create one below.</p>'}
+      </section>
 
       <div class="pricing-save">
         <div>
@@ -789,6 +682,59 @@ export function ownerPricing(data = {}) {
         <button class="btn go">Save pricing</button>
       </div>
     </form>
+
+    <div class="grid2">
+      <section class="panel">
+        <h2>Add a delivery zone or pickup point</h2>
+        <p class="muted small">It appears at checkout as soon as it is created.</p>
+        <form class="stack" data-form="newarea" novalidate style="align-items:stretch">
+          <div class="form-grid">
+            ${field('na-name', 'Zone or pickup point name')}
+            ${field('na-fee', 'Fee in KSh', { type: 'number', attrs: 'min="0" step="1"' })}
+            ${field('na-kind', 'Type', {
+              options: [
+                ['rider', 'Delivery estate'],
+                ['pickup', 'Pickup point'],
+              ],
+            })}
+          </div>
+          <button class="btn go sm">Add zone</button>
+        </form>
+      </section>
+
+      <section class="panel">
+        <h2>Create a discount code</h2>
+        <p class="muted small">Percentage or fixed-KSh, with an optional minimum spend, use limit and expiry.</p>
+        <form class="stack" data-form="newcoupon" novalidate style="align-items:stretch">
+          <div class="form-grid">
+            ${field('nc-code', 'Code', { attrs: 'maxlength="20" autocapitalize="characters"' })}
+            ${field('nc-kind', 'Discount type', {
+              value: state.drafts['nc-kind'] ?? 'pct',
+              options: [
+                ['pct', 'Percentage (%)'],
+                ['fixed', 'Fixed amount (KSh)'],
+              ],
+              attrs: 'data-rerender',
+            })}
+            ${field(
+              'nc-pct',
+              (state.drafts['nc-kind'] ?? 'pct') === 'fixed' ? 'Fixed discount (KSh)' : 'Percent off (1–90%)',
+              {
+                type: 'number',
+                attrs:
+                  (state.drafts['nc-kind'] ?? 'pct') === 'fixed'
+                    ? 'min="10" max="100000"'
+                    : 'min="1" max="90"',
+              },
+            )}
+            ${field('nc-min', 'Minimum subtotal (KSh, optional)', { type: 'number', attrs: 'min="0"' })}
+            ${field('nc-max', 'Maximum uses (optional)', { type: 'number', attrs: 'min="1"' })}
+            ${field('nc-exp', 'Expires on (optional)', { type: 'date' })}
+          </div>
+          <button class="btn go sm">Create coupon</button>
+        </form>
+      </section>
+    </div>
   </div>`;
 }
 
@@ -909,63 +855,6 @@ export function ownerStaffDialog(account) {
   </div>`;
 }
 /* -------------------------------------------------------------------------- */
-/* Campaign                                                                   */
-/* -------------------------------------------------------------------------- */
-const SWATCHES = {
-  standard: ['#5C1F1A', '#FAF3EA', '#F75716'],
-  christmas: ['#123A2B', '#D4AF37', '#7B1E24'],
-  easter: ['#8C3F1F', '#F3C07A', '#C9822B'],
-};
-
-export function ownerCampaign(settings = {}) {
-  const current = settings.campaign ?? 'standard';
-  const campaigns = settings.campaigns ?? {};
-  const order = ['standard', 'christmas', 'easter'];
-
-  return `<div class="grid2">
-    <section class="panel">
-      <h2>Seasonal campaign</h2>
-      <p class="muted small" style="margin-bottom:16px">
-        One click repaints the storefront palette and banner for every visitor.
-      </p>
-      <div class="campaigns">
-        ${order
-          .map((key) => {
-            const meta = campaigns[key] ?? { label: key };
-            const swatch = SWATCHES[key] ?? [];
-            return `<button type="button" class="campaign-card" data-act="owner-campaign" data-arg="${key}" aria-pressed="${
-              key === current
-            }">
-              <span class="swatch" aria-hidden="true">${swatch.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
-              <b>${esc(meta.label ?? key)}</b>
-              <small>${esc(meta.headline || 'Default Ember palette. No seasonal banner.')}</small>
-              ${key === current ? '<span class="chip ok">Live now</span>' : '<span class="chip">Switch</span>'}
-            </button>`;
-          })
-          .join('')}
-      </div>
-      <p class="muted small" style="margin-top:16px">Live now: <b>${esc(campaigns[current]?.label ?? current)}</b></p>
-    </section>
-
-    <form class="panel stack" data-form="campaign" novalidate style="align-items:stretch">
-      <h2>Campaign headline &amp; cutoff ribbon</h2>
-      <p class="muted small">Leave blank to use the active campaign’s built-in copy.</p>
-      ${field('campaign-headline', 'Promo headline', {
-        value: settings.campaignHeadline ?? '',
-        hint: 'CHRISTMAS NYAMA DROP · PRE-ORDER FAMILY PACKS',
-        attrs: 'maxlength="160"',
-      })}
-      ${field('campaign-ribbon', 'Delivery cutoff / ribbon line', {
-        value: settings.campaignRibbon ?? '',
-        hint: 'Order by 20 December for delivery before the 24th',
-        attrs: 'maxlength="160"',
-      })}
-      <button class="btn go sm">Save campaign copy</button>
-    </form>
-  </div>`;
-}
-
-/* -------------------------------------------------------------------------- */
 /* Reviews                                                                    */
 /* -------------------------------------------------------------------------- */
 export function ownerReviews(data = {}) {
@@ -1007,96 +896,6 @@ export function ownerReviews(data = {}) {
     ${pending.length ? `<section class="stack" style="align-items:stretch"><h3>Waiting for approval</h3>${pending.map(row).join('')}</section>` : ''}
     ${live.length ? `<section class="stack" style="align-items:stretch"><h3>Live on the site</h3>${live.map(row).join('')}</section>` : ''}
     ${!reviews.length ? '<p class="muted">No reviews yet. Customers are invited to review once their order is delivered.</p>' : ''}
-  </div>`;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Marketing and traction                                                     */
-/* -------------------------------------------------------------------------- */
-export function ownerMarketing(data = {}, settings = {}) {
-  const m = settings ?? {};
-  const traction = data?.traction ?? null;
-  const channels = traction?.channels ?? [];
-  const top = channels.length ? channels[0] : null;
-  const days = state.adminFilter.tractionDays ?? traction?.days ?? 30;
-
-  const bar = (c) => `<li class="channel-row">
-    <span class="channel-name">${esc(channelLabel(c.source))}</span>
-    <span class="channel-bar"><i style="width:${Math.max(2, c.share)}%"></i></span>
-    <b>${c.orders}</b>
-    <span class="muted small">${c.share}% · ${ksh(c.revenue)} booked · ${ksh(c.paidRevenue ?? 0)} paid</span>
-  </li>`;
-
-  return `<div class="grid2">
-    <form class="panel stack" data-form="marketing" novalidate style="align-items:stretch">
-      <h2>Tracking, pixels &amp; referral copy</h2>
-      <p class="muted small">
-        Unpaid checkout submissions fire <code>order_placed</code>; <code>purchase</code> / <code>Purchase</code> / <code>CompletePayment</code> fires only once payment is verified.
-      </p>
-      ${field('m-ga4_id', 'Google Analytics 4', { value: m.ga4Id ?? '', hint: 'G-XXXXXXXXXX' })}
-      ${field('m-meta_pixel_id', 'Meta (Facebook & Instagram) pixel', { value: m.metaPixelId ?? '', hint: '15–16 digits from Events Manager' })}
-      ${field('m-tiktok_pixel_id', 'TikTok pixel', { value: m.tiktokPixelId ?? '', hint: 'From TikTok Events Manager' })}
-      ${field('m-google_maps_review_url', 'Google review link', {
-        value: m.googleReviewUrl ?? '',
-        hint: 'Shown to customers after a delivered order',
-        attrs: 'inputmode="url" placeholder="https://g.page/r/…"',
-      })}
-      ${field('m-share_text', 'WhatsApp referral pitch', {
-        value: m.shareText ?? '',
-        area: true,
-        hint: 'Pre-filled message when customers tap Share on WhatsApp',
-        attrs: 'maxlength="280"',
-      })}
-      <button class="btn go sm">Save marketing settings</button>
-    </form>
-
-    <section class="panel stack" style="align-items:stretch">
-      <div class="row between">
-        <h2 style="margin:0">Where orders come from</h2>
-        <div class="row">
-          ${[7, 30, 90]
-            .map((d) =>
-              btn('traction-days', `${d}d`, days === d ? 'go sm' : 'line sm', String(d)),
-            )
-            .join('')}
-        </div>
-      </div>
-      ${
-        !traction
-          ? '<p class="muted">Loading…</p>'
-          : `<p class="muted small">Last ${traction.days} days · ${traction.totalOrders} placed · ${traction.paidOrders ?? 0} paid (${ksh(traction.paidRevenue ?? 0)} net revenue)</p>
-      ${
-        channels.length
-          ? `<ul class="channels">${channels.map(bar).join('')}</ul>`
-          : '<p class="muted">No orders in this period yet.</p>'
-      }
-      ${
-        top
-          ? `<p class="muted small"><b>${esc(channelLabel(top.source))}</b> leads at ${top.share}% of orders.</p>`
-          : ''
-      }
-      ${
-        traction?.campaigns?.length
-          ? `<h3 style="font-size:20px">Campaigns</h3><ul class="small" style="padding-left:18px;display:flex;flex-direction:column;gap:4px">${traction.campaigns
-              .map(
-                (c) =>
-                  `<li>${esc(c.campaign)} — ${c.orders} placed, ${ksh(c.revenue)} verified paid</li>`,
-              )
-              .join('')}</ul>`
-          : ''
-      }`
-      }
-      <div class="row">${btn('traction-refresh', 'Refresh', 'line sm')}</div>
-    </section>
-
-    <section class="panel stack" style="grid-column:1/-1;align-items:flex-start">
-      <h2>Free listings and search</h2>
-      <div class="row">
-        <a class="btn line sm" href="/merchant-feed.xml" target="_blank" rel="noopener">Merchant feed</a>
-        <a class="btn line sm" href="/sitemap.xml" target="_blank" rel="noopener">Sitemap</a>
-        <a class="btn line sm" href="/robots.txt" target="_blank" rel="noopener">robots.txt</a>
-      </div>
-    </section>
   </div>`;
 }
 
@@ -1213,7 +1012,14 @@ export function ownerSettings(settings = {}, data = {}) {
           hint: '07XX XXX XXX',
           attrs: 'inputmode="tel"',
         })}
+        ${field('k-support-phone', 'Get Help contact number', {
+          type: 'tel',
+          value: settings.supportPhone ?? state.boot?.settings?.supportPhone ?? '',
+          hint: 'Shown on Get Help, tracking and Contact',
+          attrs: 'inputmode="tel"',
+        })}
       </div>
+      <p class="muted small">The Get Help number is the one customers see when they tap help from an order. Leave it blank and the site shows an honest “not configured yet” message instead of a dead link.</p>
       ${field('k-delivery-note', 'Footer delivery note', {
         value: settings.deliveryNote ?? state.boot?.settings?.deliveryNote ?? '',
         attrs: 'maxlength="180"',
@@ -1266,6 +1072,33 @@ export function ownerSettings(settings = {}, data = {}) {
       </section>
     </div>
 
+    <form class="panel stack" data-form="marketing" novalidate style="grid-column:1/-1;align-items:stretch">
+      <h2>Analytics, pixels &amp; referral copy</h2>
+      <p class="muted small">Optional. Unpaid checkout submissions fire <code>order_placed</code>; <code>purchase</code> fires only once payment is verified.</p>
+      <div class="form-grid">
+        ${field('m-ga4_id', 'Google Analytics 4', { value: settings.ga4Id ?? '', hint: 'G-XXXXXXXXXX' })}
+        ${field('m-meta_pixel_id', 'Meta pixel', { value: settings.metaPixelId ?? '', hint: '15–16 digits from Events Manager' })}
+        ${field('m-tiktok_pixel_id', 'TikTok pixel', { value: settings.tiktokPixelId ?? '', hint: 'From TikTok Events Manager' })}
+        ${field('m-google_maps_review_url', 'Google review link', {
+          value: settings.googleReviewUrl ?? '',
+          hint: 'Shown after a delivered order',
+          attrs: 'inputmode="url" placeholder="https://g.page/r/…"',
+        })}
+      </div>
+      ${field('m-share_text', 'WhatsApp referral pitch', {
+        value: settings.shareText ?? '',
+        area: true,
+        hint: 'Pre-filled message when customers tap Share on WhatsApp',
+        attrs: 'maxlength="280"',
+      })}
+      <div class="row">
+        <button class="btn go sm">Save marketing settings</button>
+        <a class="link small" href="/merchant-feed.xml" target="_blank" rel="noopener">Merchant feed</a>
+        <a class="link small" href="/sitemap.xml" target="_blank" rel="noopener">Sitemap</a>
+        <a class="link small" href="/robots.txt" target="_blank" rel="noopener">robots.txt</a>
+      </div>
+    </form>
+
     ${
       state.boot?.demoMode
         ? `<section class="panel stack" style="grid-column:1/-1;align-items:flex-start">
@@ -1277,19 +1110,3 @@ export function ownerSettings(settings = {}, data = {}) {
     }
   </div>`;
 }
-
-export function channelLabel(source) {
-  const map = {
-    direct: 'Direct / unknown',
-    tiktok: 'TikTok',
-    ig_bio: 'Instagram bio',
-    instagram: 'Instagram',
-    google: 'Google search',
-    whatsapp_share: 'WhatsApp referral',
-    facebook: 'Facebook',
-    referral: 'Other referral',
-  };
-  return map[source] ?? source;
-}
-
-export { icon };

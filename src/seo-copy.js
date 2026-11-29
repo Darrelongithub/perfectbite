@@ -60,7 +60,7 @@ export const DEFAULT_FAQ = [
   ],
   [
     'How does “pay when ready” work?',
-    'You order with no payment. We cook and pack your sausages, then send an M-Pesa prompt to your phone through Paystack — you enter your M-Pesa PIN and that is it. If the prompt expires, you can resend it from your tracking page.'
+    'You order with no payment. {paymentSentence}'
   ],
   [
     'Do I need an account?',
@@ -132,7 +132,7 @@ export const LANDING_PAGES = {
       {
         h2: 'Made in Nairobi, priced in KES, paid by M-Pesa',
         body:
-          'Both flavours are {priceRange} for an 800 g pack. You order without paying, we make and pack them, and then we send an M-Pesa prompt to your phone. No card, no deposit, no account.'
+          'Both flavours are {priceRange} for an 800 g pack. {paymentSentence} No card, no deposit, no account.'
       }
     ],
     keywords: ['cheese sausages kenya', 'gourmet sausages nairobi', 'chilli honey sausages', 'best sausages in kenya']
@@ -160,7 +160,7 @@ export const LANDING_PAGES = {
       {
         h2: 'Order ahead, pay when it is packed',
         body:
-          'Order the morning of your choma and we deliver the same day across Nairobi, from {deliveryFrom} depending on your estate. Nothing is charged until your pack is packed and we send the M-Pesa prompt, so a plan that changes at the last minute costs you nothing.'
+          'Order the morning of your choma and we deliver the same day across Nairobi, from {deliveryFrom} depending on your estate. {paymentSentence} A plan that changes at the last minute costs you nothing.'
       }
     ],
     keywords: ['choma packs nairobi', 'nyama choma sausage', 'bbq packs nairobi', 'sausages for choma kenya']

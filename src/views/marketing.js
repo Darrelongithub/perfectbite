@@ -6,7 +6,7 @@
  * stay in parity.
  */
 import { COMPARISON, DEFAULT_FAQ } from '../seo-copy.js';
-import { pricingTokens, resolveFaq, resolveLanding } from '../pricing.js';
+import { paymentFromBoot, pricingTokens, resolveFaq, resolveLanding } from '../pricing.js';
 import { state, bag, ksh } from '../store.js';
 import { esc, icon, btn, field, qtyBox, productImage } from '../ui.js';
 import { embedUrl, shareUrl } from '../track-analytics.js';
@@ -14,8 +14,13 @@ import { chooser } from './home.js';
 
 /** Live prices from /api/bootstrap, so the copy never advertises stale fees. */
 const copyTokens = () =>
-  pricingTokens(state.boot?.products ?? [], state.boot?.areas ?? []);
+  pricingTokens(
+    state.boot?.products ?? [],
+    state.boot?.areas ?? [],
+    paymentFromBoot(state.boot)
+  );
 const FAQ = () => resolveFaq(DEFAULT_FAQ, copyTokens());
+const paymentPromise = () => copyTokens().paymentPromise;
 
 const addButton = (p, label = 'Add to bag', cls = 'go', act = 'add') =>
   p.available
@@ -125,7 +130,7 @@ export function closingCta() {
   const minFee = riderAreas.length ? Math.min(...riderAreas.map((a) => a.fee)) : 0;
   return `<section class="section wrap center" id="order-cta">
   <h2>Order your fresh pack</h2>
-  <p class="muted">We cook it today. You pay by M-Pesa when it is packed and ready.</p>
+  <p class="muted">We cook it today. ${esc(paymentPromise())}</p>
   <p><a class="btn go big" href="/order" data-cta="order">Order Fresh Pack</a></p>
   <p class="muted">${
     riderAreas.length
@@ -146,7 +151,7 @@ function howSection() {
     <ol>
       <li><h3>Our own spice mix</h3><p class="muted">Made by hand in Nairobi, no fillers.</p></li>
       <li><h3>Made fresh daily</h3><p class="muted">Order online. We cook and pack it fresh.</p></li>
-      <li><h3>Pay when ready</h3><p class="muted">No payment until we send the M-Pesa prompt.</p></li>
+      <li><h3>Pay when ready</h3><p class="muted">No payment until your pack is packed.</p></li>
       <li><h3>Delivered to your door</h3><p class="muted">Across Nairobi, straight from our kitchen. Follow it live.</p></li>
     </ol>
   </div>
@@ -158,7 +163,7 @@ function hero(list, p, headline) {
   <div class="ghost" aria-hidden="true">${esc(p.short)}</div>
   <div class="wrap">
     <div class="hero-copy">
-      <p class="promise">Order now, we cook it fresh, and you pay by M-Pesa when your pack is ready.</p>
+      <p class="promise">Order now, we cook it fresh, and ${esc(paymentPromise())}</p>
       <h1><span class="swap">${esc(headline.title)}</span>${headline.sub ? ` <em>${esc(headline.sub)}</em>` : ''}</h1>
       <p class="hero-sub">${esc(headline.sub2 ?? 'Small-batch pork sausages made by hand in Nairobi. Classic, Chilli Honey and Cheese. Pay only when your pack is packed.')}</p>
       <div id="heroPack">${heroPackCta(p)}</div>
@@ -356,7 +361,7 @@ export function orderView() {
     })
     .join('')}</div>
   <div class="order-foot">
-    <p class="muted">Nothing is charged now. We send the M-Pesa prompt when your pack is packed.</p>
+    <p class="muted">Nothing is charged now. ${esc(paymentPromise())}</p>
     ${
       inBag
         ? `<a class="btn go big" href="/checkout">Checkout · ${inBag} item${inBag === 1 ? '' : 's'}</a>`

@@ -71,10 +71,12 @@ export async function buildBootstrap(env: Env) {
     settings: {
       whatsapp: settings.whatsapp ?? '',
       phone: settings.phone ?? '',
+      supportPhone: settings.support_phone ?? '',
       mpesa: {
         till: settings.mpesa_till ?? '',
         paybill: settings.mpesa_paybill ?? '',
         account: settings.mpesa_account ?? '',
+        instructions: settings.mpesa_instructions ?? '',
       },
       videos: {
         grill: settings['videos.grill'] ?? '',

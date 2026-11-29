@@ -120,7 +120,7 @@ export async function renderPublicPage(
 
   const jsonLd: unknown[] = [
     localBusinessLd(env, base, {
-      whatsapp: ctx.whatsapp,
+      whatsapp: ctx.whatsapp, supportPhone: ctx.supportPhone,
       areas: ctx.areas.filter(a => a.kind === 'rider').map(a => a.name),
       ratings: ctx.ratings,
       priceRange: ctx.priceRange
@@ -140,7 +140,7 @@ export async function renderPublicPage(
   } else if (resolved.path === '/order') {
     meta = staticMeta('/order', base) as MetaWithCtx;
     meta.jsonLd = [
-      localBusinessLd(env, base, { whatsapp: ctx.whatsapp, areas: ctx.areas.map(a => a.name), priceRange: ctx.priceRange }),
+      localBusinessLd(env, base, { whatsapp: ctx.whatsapp, supportPhone: ctx.supportPhone, areas: ctx.areas.map(a => a.name), priceRange: ctx.priceRange }),
       ...productLd(base, ctx.products, ctx.reviews),
       /*
        * /order prints the first four buyer questions under the grid, so it
@@ -156,7 +156,7 @@ export async function renderPublicPage(
     meta = staticMeta(resolved.path, base) as MetaWithCtx;
     meta.jsonLd = resolved.path === '/'
       ? jsonLd
-      : [localBusinessLd(env, base, { whatsapp: ctx.whatsapp }), faqLd(ctx.faq)];
+      : [localBusinessLd(env, base, { whatsapp: ctx.whatsapp, supportPhone: ctx.supportPhone }), faqLd(ctx.faq)];
     meta.ctx = ctx;
     if (resolved.path === '/') {
       /* The no-JS signup comes back to /?notified=1; confirm it in the markup. */
@@ -196,7 +196,7 @@ export async function renderProductPage(
     ogImage: product.img,
     canonical: `${base}/product/${product.id}`,
     jsonLd: [
-      localBusinessLd(env, base, { whatsapp: ctx.whatsapp, ratings: ctx.ratings, priceRange: ctx.priceRange }),
+      localBusinessLd(env, base, { whatsapp: ctx.whatsapp, supportPhone: ctx.supportPhone, ratings: ctx.ratings, priceRange: ctx.priceRange }),
       ...productLd(base, [product], ctx.reviews),
       faqLd(ctx.faq)
     ],
@@ -229,7 +229,7 @@ export async function renderProductPage(
       }
       <a class="btn line" href="/order">See all packs</a>
     </div>
-    <p class="muted">Nothing to pay now. We send the M-Pesa prompt when your pack is packed.</p>
+    <p class="muted">Nothing to pay now. ${esc(ctx.paymentPromise)}</p>
   </div>
 </div>`;
 
@@ -370,7 +370,7 @@ export async function renderMissing(
     h1: 'We could not find that page',
     canonical: `${base}/`,
     noindex: true,
-    jsonLd: [localBusinessLd(env, base, { whatsapp: ctx.whatsapp, priceRange: ctx.priceRange })],
+    jsonLd: [localBusinessLd(env, base, { whatsapp: ctx.whatsapp, supportPhone: ctx.supportPhone, priceRange: ctx.priceRange })],
     ctx
   };
   const body = `<div class="wrap page">

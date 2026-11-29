@@ -1,7 +1,7 @@
 /**
  * Public storefront endpoints. No session, no secrets, no cross-customer data.
  */
-import { ok, readJson, badRequest, notFound, clientIp, assertSameOrigin } from '../http';
+import { ok, readJson, badRequest, notFound, conflict, clientIp, assertSameOrigin } from '../http';
 import { buildBootstrap } from '../bootstrap';
 import {
   listAreas,
@@ -139,6 +139,8 @@ const create: Handler = async ({ request, env }) => {
   }
 
   const { coupon } = await resolveCoupon(env, body.coupon, priced.subtotal);
+  /** The customer sent a code that is no longer valid at submit time. */
+  const couponDropped = Boolean(body.coupon && !coupon);
 
   /**
    * Where the sale came from. Captured client-side on the first page view and
@@ -156,7 +158,7 @@ const create: Handler = async ({ request, env }) => {
   const requestKey = body.requestId ? String(body.requestId).slice(0, 64) : null;
   if (requestKey) {
     const existing = await env.DB.prepare(
-      'SELECT id, tracking_token, total, subtotal, discount, fee, status FROM orders WHERE request_key = ?'
+      'SELECT id, tracking_token, total, subtotal, discount, fee, status, customer_phone FROM orders WHERE request_key = ?'
     )
       .bind(requestKey)
       .first<{
@@ -167,8 +169,17 @@ const create: Handler = async ({ request, env }) => {
         discount: number;
         fee: number;
         status: number;
+        customer_phone: string;
       }>();
     if (existing) {
+      /*
+       * A request id belongs to the customer who first used it. Returning the
+       * order (and its tracking token) to a different phone would leak another
+       * customer's order if a request id ever became known.
+       */
+      if (normalizePhone(existing.customer_phone) !== phone) {
+        throw conflict('That request has already been used. Refresh and try again.');
+      }
       return ok(
         {
           order: {
@@ -179,7 +190,8 @@ const create: Handler = async ({ request, env }) => {
             fee: existing.fee,
             total: existing.total,
             status: existing.status,
-            reused: true
+            reused: true,
+            couponDropped: false
           }
         },
         { cacheSeconds: 0 }
@@ -219,7 +231,8 @@ const create: Handler = async ({ request, env }) => {
         discount: created.discount,
         fee: created.fee,
         total: created.total,
-        status: created.status
+        status: created.status,
+        couponDropped: created.couponDropped === true || couponDropped
       }
     },
     { cacheSeconds: 0 }

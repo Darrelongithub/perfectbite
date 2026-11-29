@@ -303,6 +303,44 @@ describe('order creation and pricing', { skip: up ? false : 'no server' }, () =>
     assert.equal(second.data.order.id, first.data.order.id, 'idempotent');
     assert.equal(second.data.order.reused, true);
   });
+
+  test('a request id cannot be replayed from a different phone', async () => {
+    const requestId = 'test_replay_' + Date.now();
+    const base = {
+      items: [{ id: 'cheese', qty: 1 }],
+      requestId,
+      customer: { name: 'First', phone: uniquePhone(), area: 'Kilimani', street: 'S', landmark: 'L' }
+    };
+    const first = await call('POST', '/api/orders', { body: base });
+    assert.equal(first.status, 200);
+    const second = await call('POST', '/api/orders', {
+      body: { ...base, customer: { ...base.customer, name: 'Second', phone: uniquePhone() } }
+    });
+    assert.equal(second.status, 409, 'the second phone must not receive the first order');
+    assert.ok(!JSON.stringify(second.data).includes(first.data.order.trackingToken));
+  });
+
+  test('an exhausted coupon is dropped visibly, never silently', async () => {
+    const owner = await loginOwner();
+    const code = 'X' + Date.now().toString(36).slice(-8).toUpperCase();
+    const created = await call('POST', '/api/admin/coupons', {
+      body: { code, kind: 'pct', pct: 50, maxUses: 1 },
+      cookies: owner
+    });
+    assert.equal(created.status, 200);
+    const list = await call('GET', '/api/admin/coupons', { cookies: owner });
+    const coupon = list.data.coupons.find(c => c.code === code);
+    try {
+      const first = await placeOrder({ coupon: code });
+      assert.ok(first.discount > 0, 'first use gets the discount');
+      const second = await placeOrder({ coupon: code });
+      assert.equal(second.discount, 0, 'exhausted code must not discount');
+      assert.equal(second.couponDropped, true, 'the buyer must be told the code was dropped');
+      assert.equal(second.total, second.subtotal + second.fee);
+    } finally {
+      await call('DELETE', `/api/admin/coupons/${coupon.id}`, { cookies: owner });
+    }
+  });
 });
 
 /* -------------------------------------------------------------------------- */

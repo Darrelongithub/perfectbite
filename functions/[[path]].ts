@@ -7,7 +7,7 @@
  *                   authenticated / session-bound pages (`/staff`, `/admin`, `/track`).
  */
 import type { Env } from './lib/types';
-import { ensureDefaultAdmin, hasSessionSecret } from './lib/crypto';
+import { hasProvisionedOwner, hasSessionSecret } from './lib/crypto';
 import { dispatch } from './lib/route';
 import { applySecurityHeaders, fail, json } from './lib/http';
 import { paystackMode, stkLive } from './lib/paystack';
@@ -83,7 +83,7 @@ export const onRequest: PagesFunction<Env & { ASSETS: Fetcher }> = async (
       let adminConfigured = false;
       try {
         await env.DB.prepare('SELECT 1').first();
-        adminConfigured = Boolean(await ensureDefaultAdmin(env));
+        adminConfigured = await hasProvisionedOwner(env);
       } catch {
         db = 'error';
       }

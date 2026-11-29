@@ -7,6 +7,12 @@
 # Required in all environments — there is no fallback default secret.
 SESSION_SECRET=
 
+# Optional owner credential bootstrap via Pages secrets instead of `npm run owner:provision`:
+# Generate both values with:
+#   OWNER_PASSWORD="<strong-password>" npm run owner:provision -- --username pb_owner --print-secret
+OWNER_USERNAME=
+OWNER_PASSWORD_HASH=
+
 # Paystack secret key (sk_test_... or sk_live_...).
 # Enables automated M-Pesa STK push and signed webhook confirmation at
 # POST /api/webhooks/paystack. Can also be configured in /admin/mpesa.

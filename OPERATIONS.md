@@ -17,7 +17,7 @@ an engineer needs to deploy, monitor, back up, and recover the system safely.
 | Edge router & SSR | `functions/[[path]].ts`, `functions/lib/seo.ts` | Routes `/api/*`, serves `/sitemap.xml`, server-renders public pages (`/`, `/order`, `/product/:id`, `/about`, `/faq`, `/contact`), serves `noindex` shells for private routes, and returns real `404`s for unknown paths. |
 | Security & origin guard | `functions/lib/http.ts`, `public/_headers` | Byte-identical strict `'self'` `Content-Security-Policy` on static and SSR responses; exact-origin `assertSameOrigin()` in `production` / `preview`. |
 | Money & state machine | `functions/lib/orders.ts`, `functions/lib/paystack.ts` | Server-side cart & delivery-fee pricing, M-Pesa STK Push, OTP submission, direct transaction verification, HMAC-SHA512 webhooks, receipt claims, cancellations, and refunds. |
-| Database | `migrations/0001..0007_*.sql`, `migrations/seeds/` | Non-destructive D1 schema migrations plus `0002_prod_seed.sql` (clean catalog) and `0002_demo_seed.sql` (local test fixtures). |
+| Database | `migrations/0001..0008_*.sql`, `migrations/seeds/` | Non-destructive D1 schema & security migrations (`0008_remove_default_admin.sql` purges legacy default accounts) plus `0002_prod_seed.sql` (clean catalog, 0 accounts, 0 orders) and `0002_demo_seed.sql` (isolated demo test fixtures). |
 
 **Core invariants:**
 1. **Server-only pricing:** Subtotals and Nairobi estate / Pickup Mtaani fees are always computed in `functions/` from D1.
@@ -41,24 +41,32 @@ npm ci
 # 1. Create the dedicated production D1 database and update [[env.production.d1_databases]] database_id in wrangler.toml
 npx wrangler d1 create perfectbite-prod
 
-# 2. Apply schema migrations + clean production seed (0 orders)
+# 2. Apply schema migrations (including 0008 default-credential remediation) + clean production seed
 npm run db:migrate:prod
 npm run db:seed:prod
 
-# 3. Configure production secrets (never stored in git)
+# 3. Provision a strong owner account (never use default credentials — runtime fails closed until provisioned)
+OWNER_PASSWORD="<strong-8-to-64-char-password>" \
+  npm run owner:provision -- --username pb_owner --remote --env production
+
+# 4. Configure production secrets (never stored in git)
 openssl rand -base64 48 | npx wrangler pages secret put SESSION_SECRET --project-name perfectbite
 npx wrangler pages secret put PAYSTACK_SECRET_KEY --project-name perfectbite
 
-# 4. Run full verification + production preflight + deploy
+# 5. Run full verification + production preflight + deploy
 npm test
 npm run test:prod
 npm run deploy:prod
 ```
 
-> **First sign-in:** migration `0007` seeds the administrator account
-> **`admin` / `0000`**, so `/admin` works immediately on a fresh database. Sign in,
-> then open **`/admin/team`** (or use **Change password** in the header) and
-> replace `0000` immediately before announcing the shop.
+> **Owner credential security:** Production never seeds or accepts default
+> credentials (`admin` / `0000`). Until an administrator account with a strong
+> non-default password (`8–64` characters) is provisioned via
+> `npm run owner:provision` (or `OWNER_USERNAME` + `OWNER_PASSWORD_HASH` Pages
+> secrets), `GET /api/health` reports `adminConfigured: false` and
+> `POST /api/auth/login` fails closed (`503 owner_not_configured`). Demo
+> credentials in `migrations/seeds/0002_demo_seed.sql` are permitted exclusively
+> when `ENVIRONMENT="demo"` **and** `DEMO_MODE="true"`.
 
 ---
 

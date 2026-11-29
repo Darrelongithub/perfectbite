@@ -34,7 +34,7 @@ export function loginView(error = '', hint = '') {
         })}
         ${field('auth-password', 'Password or PIN', {
           type: 'password',
-          attrs: 'autocomplete="current-password" maxlength="32"',
+          attrs: 'autocomplete="current-password" maxlength="64"',
         })}
         <button class="btn go wide">Sign in</button>
         <p class="muted small">${

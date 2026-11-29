@@ -43,6 +43,7 @@ const demo = args.has('--demo');
 
 const DROP_SQL = [
   'DROP TRIGGER IF EXISTS orders_coupon_limit',
+  'DROP TABLE IF EXISTS _security_migrations',
   'DROP TABLE IF EXISTS _schema_migrations',
   'DROP TABLE IF EXISTS d1_migrations',
   'DROP TABLE IF EXISTS owner_credentials',
@@ -194,6 +195,13 @@ function isMigrationSchemaPresent(fileName, schema) {
         schema.hasCols('coupons', ['kind', 'amount', 'min_spend', 'expires_at']) &&
         schema.hasTrigger('orders_coupon_limit')
       );
+    case '0007_owner_staff_accounts.sql':
+      return (
+        schema.hasCols('staff', ['username', 'account_role']) &&
+        schema.hasCols('orders', ['expected_at'])
+      );
+    case '0008_remove_default_admin.sql':
+      return schema.hasTable('_security_migrations');
     default:
       return false;
   }

@@ -17,7 +17,8 @@ const devVarsPath = join(root, '.dev.vars');
 const hadDevVars = existsSync(devVarsPath);
 const originalDevVars = hadDevVars ? readFileSync(devVarsPath) : null;
 const testSecrets = {
-  ENVIRONMENT: 'preview',
+  ENVIRONMENT: 'demo',
+  DEMO_MODE: 'true',
   SESSION_SECRET: 'perfectbite-test-session-secret-only',
   PAYSTACK_SECRET_KEY: 'sk_test_perfectbite_local_only'
 };
@@ -76,6 +77,7 @@ const server = spawn('npx', ['wrangler', 'pages', 'dev', 'dist', '--port', Strin
   env: {
     ...process.env,
     ENVIRONMENT: testSecrets.ENVIRONMENT,
+    DEMO_MODE: testSecrets.DEMO_MODE,
     SESSION_SECRET: testSecrets.SESSION_SECRET,
     PAYSTACK_SECRET_KEY: testSecrets.PAYSTACK_SECRET_KEY
   },

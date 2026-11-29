@@ -52,8 +52,8 @@ function shell(css, js) {
 <link rel="preload" href="/fonts/zilla-slab-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/assets/${css}">
-<link rel="icon" href="/img/logo.png" type="image/png">
-<link rel="apple-touch-icon" href="/img/logo.png">
+<link rel="icon" href="/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/favicon.png">
 <meta property="og:title" content="Perfect Bite 254">
 <meta property="og:description" content="Order now, we cook it fresh, and you pay by M-Pesa when your pack is ready.">
 <meta property="og:image" content="/img/classic.jpg">

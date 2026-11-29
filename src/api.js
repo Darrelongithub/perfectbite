@@ -93,10 +93,8 @@ export const api = {
   bootstrap: () => get('/api/bootstrap'),
   products: () => get('/api/products'),
   areas: () => get('/api/areas'),
-  verifyCoupon: (code, items) => post('/api/coupons/verify', { code, items }),
   createOrder: (payload, requestId) => post('/api/orders', { ...payload, requestId }),
   lookupOrder: (orderId, phone) => post('/api/orders/lookup', { orderId, phone }),
-  lead: (phone, meat) => post('/api/leads', { phone, meat }),
 
   /* Order tracker */
   getOrder: (id, capability) =>
@@ -123,21 +121,12 @@ export const api = {
       { reference },
       { headers: capHeaders(capability) },
     ),
-  demoApprove: (id, capability) =>
-    post(withCapability(`/api/orders/${encodeURIComponent(id)}/demo-approve`, capability), undefined, {
-      headers: capHeaders(capability),
-    }),
-  demoReset: () => post('/api/demo/reset'),
   claimReceipt: (id, capability, receipt) =>
     post(
       withCapability(`/api/orders/${encodeURIComponent(id)}/claim-receipt`, capability),
       { receipt },
       { headers: capHeaders(capability) },
     ),
-  reviewOrder: (id, capability, payload) =>
-    post(withCapability(`/api/orders/${encodeURIComponent(id)}/review`, capability), payload, {
-      headers: capHeaders(capability),
-    }),
 
   /* Unified owner / staff sign-in */
   authLogin: (username, password) =>
@@ -146,11 +135,6 @@ export const api = {
   authLogout: () => post('/api/auth/logout', undefined, { redirectOn401: false }),
 
   /* Staff order desk */
-  staffSession: () => get('/api/staff/session', { redirectOn401: false }),
-  staffRoster: () => get('/api/staff/roster'),
-  staffLogin: (username, password) =>
-    post('/api/staff/login', { username, password }, { redirectOn401: false }),
-  staffLogout: () => post('/api/staff/logout'),
   staffBoard: (since) => get(`/api/staff/board?since=${since}`, { redirectOn401: false }),
   staffOrder: (id) => get(`/api/staff/orders/${encodeURIComponent(id)}`, { redirectOn401: false }),
   staffSetStatus: (id, status, extra = {}) =>
@@ -161,13 +145,6 @@ export const api = {
     post(`/api/staff/orders/${encodeURIComponent(id)}/receipt`, { receipt }),
 
   /* Owner admin */
-  adminSession: () => get('/api/admin/session', { redirectOn401: false }),
-  adminSetup: (pin, confirmPin) =>
-    post('/api/admin/setup', { pin, confirmPin }, { redirectOn401: false }),
-  adminLogin: (pin) => post('/api/admin/login', { pin }, { redirectOn401: false }),
-  adminChangePin: (currentPin, newPin, confirmPin) =>
-    post('/api/admin/pin', { currentPin, newPin, confirmPin }),
-  adminLogout: () => post('/api/admin/logout'),
   adminOverview: () => get('/api/admin/overview', { redirectOn401: false }),
 
   adminProducts: () => get('/api/admin/products'),
@@ -178,22 +155,12 @@ export const api = {
   adminDeleteProduct: (id) => del(`/api/admin/products/${encodeURIComponent(id)}`),
   adminStock: (id, stock) => post(`/api/admin/products/${encodeURIComponent(id)}/stock`, { stock }),
   adminUploadMedia: (dataUrl, productId) => post('/api/admin/media', { dataUrl, productId }),
-  adminMeat: (meat, live) => post('/api/admin/meats', { meat, live }),
 
   adminAreas: () => get('/api/admin/areas'),
   adminCreateArea: (name, fee, kind) => post('/api/admin/areas', { name, fee, kind }),
   adminUpdateArea: (id, feeOrData) =>
     put(`/api/admin/areas/${id}`, typeof feeOrData === 'object' ? feeOrData : { fee: feeOrData }),
   adminDeleteArea: (id) => del(`/api/admin/areas/${id}`),
-
-  adminCoupons: () => get('/api/admin/coupons'),
-  adminCreateCoupon: (codeOrData, pct, maxUses) =>
-    post(
-      '/api/admin/coupons',
-      typeof codeOrData === 'object' ? codeOrData : { code: codeOrData, pct, maxUses },
-    ),
-  adminUpdateCoupon: (id, data) => put(`/api/admin/coupons/${id}`, data),
-  adminDeleteCoupon: (id) => del(`/api/admin/coupons/${id}`),
 
   adminStaff: () => get('/api/admin/staff'),
   adminCreateStaff: (data) => post('/api/admin/staff', data),
@@ -208,35 +175,24 @@ export const api = {
   adminSavePricing: (data) => put('/api/admin/pricing', data),
 
   adminOrders: (params = {}) =>
-    get(
-      `/api/admin/orders${typeof params === 'object' ? qs(params) : qs({ status: params })}`,
-    ),
+    get(`/api/admin/orders${typeof params === 'object' ? qs(params) : qs({ status: params })}`),
   adminOrderDetail: (id) => get(`/api/admin/orders/${encodeURIComponent(id)}`),
-  adminAdvanceOrder: (id, to, extra = {}) =>
-    post(`/api/admin/orders/${encodeURIComponent(id)}/advance`, { to, ...extra }),
+  adminOrderAdvance: (id, payload = {}) =>
+    post(`/api/admin/orders/${encodeURIComponent(id)}/advance`, payload),
   adminSetOrderStatus: (id, status, extra = {}) =>
     post(`/api/admin/orders/${encodeURIComponent(id)}/status`, { status, ...extra }),
-  adminRecordReceipt: (id, receipt) =>
+  adminOrderReceipt: (id, receipt) =>
     post(`/api/admin/orders/${encodeURIComponent(id)}/receipt`, { receipt }),
-  adminCancelOrder: (id, reason) =>
+  adminOrderCancel: (id, reason) =>
     post(`/api/admin/orders/${encodeURIComponent(id)}/cancel`, { reason }),
-  adminRefundOrder: (id, data) =>
+  adminOrderRefund: (id, data) =>
     post(`/api/admin/orders/${encodeURIComponent(id)}/refund`, data),
-  adminNoteOrder: (id, note) =>
+  adminOrderNote: (id, note) =>
     post(`/api/admin/orders/${encodeURIComponent(id)}/note`, { note }),
   adminOrdersCSV: (params = {}) => get(`/api/admin/orders.csv${qs(params)}`),
 
-  adminLeads: (params = {}) => get(`/api/admin/leads${qs(params)}`),
-  adminDeleteLead: (id) => del(`/api/admin/leads/${id}`),
-  adminLeadsCSV: () => get('/api/admin/leads.csv'),
-
   adminAudit: (params = {}) => get(`/api/admin/audit${qs(params)}`),
-  adminBackupJSON: () => get('/api/admin/backup.json', { rawText: true }),
-
-  adminReviews: () => get('/api/admin/reviews'),
-  adminReviewModerate: (id, action) =>
-    post(`/api/admin/reviews/${encodeURIComponent(id)}?action=${encodeURIComponent(action)}`),
-  adminTraction: (days = 30) => get(`/api/admin/traction?days=${days}`),
+  adminBackupJSON: () => get('/api/admin/backup', { rawText: true }),
 };
 
 /** Trigger a browser download for a text body (CSV / JSON export). */

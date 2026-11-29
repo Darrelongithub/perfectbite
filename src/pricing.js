@@ -1,15 +1,12 @@
 /**
  * Owner-configurable pricing → customer-facing words.
  *
- * Prices live in exactly two places, both in D1: `products.price` and
- * `areas.fee` (plus coupon `pct`/`amount`/`min_spend`). Marketing copy must not
- * repeat those numbers as literals, or a price change leaves the FAQ and the
- * landing pages advertising yesterday's value. Copy uses `{tokens}` instead and
- * this module fills them from the live catalogue — the same catalogue the
+ * Prices live in D1 (`products.price` and `areas.fee`). Copy uses `{tokens}`
+ * and this module fills them from the live catalogue — the same catalogue the
  * checkout and the server-side order calculation use.
  *
  * Plain ES module with no imports, so the edge renderer and the browser bundle
- * resolve the identical strings.
+ * resolve identical strings.
  */
 
 const has = (n) => Number.isFinite(Number(n)) && Number(n) > 0;
@@ -31,7 +28,9 @@ export function pricingTokens(products = [], areas = []) {
   const pickup = areas.find((a) => a.kind === 'pickup');
   const pickupFee = pickup ? Number(pickup.fee) : null;
 
-  const deliveryFees = riderFees.length ? riderFees : areas.map((a) => Number(a.fee)).filter(Number.isFinite);
+  const deliveryFees = riderFees.length
+    ? riderFees
+    : areas.map((a) => Number(a.fee)).filter(Number.isFinite);
   const from = deliveryFees.length ? Math.min(...deliveryFees) : null;
   const to = deliveryFees.length ? Math.max(...deliveryFees) : null;
   const priceFrom = prices.length ? Math.min(...prices) : null;
@@ -50,9 +49,7 @@ export function pricingTokens(products = [], areas = []) {
     deliveryRange,
     pickupFee: pickupFee === null ? '' : money(pickupFee),
     pickupSentence:
-      pickupFee === null
-        ? ''
-        : `There is also a Pickup Mtaani point at ${money(pickupFee)}.`,
+      pickupFee === null ? '' : `There is also a Pickup Mtaani point at ${money(pickupFee)}.`,
     priceFrom: priceFrom === null ? '' : money(priceFrom),
     priceTo: priceTo === null ? '' : money(priceTo),
     priceRange:
@@ -60,7 +57,7 @@ export function pricingTokens(products = [], areas = []) {
         ? 'priced daily'
         : priceFrom === priceTo
           ? `priced at ${money(priceFrom)}`
-          : `${money(priceFrom)}–${money(priceTo).replace(/^KSh\s?/, '')}`
+          : `${money(priceFrom)}–${money(priceTo).replace(/^KSh\s?/, '')}`,
   };
 }
 
@@ -76,21 +73,4 @@ export function fillPricing(text, tokens = {}) {
 /** Resolve a FAQ list of `[question, answer]` pairs. */
 export function resolveFaq(faq, tokens) {
   return faq.map(([q, a]) => [fillPricing(q, tokens), fillPricing(a, tokens)]);
-}
-
-/** Resolve a landing page's copy objects without mutating the source. */
-export function resolveLanding(page, tokens) {
-  if (!page) return page;
-  return {
-    ...page,
-    title: fillPricing(page.title, tokens),
-    description: fillPricing(page.description, tokens),
-    h1: fillPricing(page.h1, tokens),
-    intro: fillPricing(page.intro, tokens),
-    sections: (page.sections ?? []).map((s) => ({
-      ...s,
-      h2: fillPricing(s.h2, tokens),
-      body: fillPricing(s.body, tokens)
-    }))
-  };
 }

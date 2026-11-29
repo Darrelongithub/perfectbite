@@ -1,16 +1,10 @@
 /**
- * /api/auth/* — the unified Owner / Staff sign-in (migration 0007 redesign).
+ * /api/auth/* — the unified Owner / Staff sign-in.
  *
  * One login form for everyone: username + password/PIN. Admin accounts get
  * the owner session cookie (full admin API access); staff accounts get the
  * staff session cookie (orders only). Permissions are enforced on every
- * /api/admin/* and /api/staff/* handler via requireOwner()/requireStaff() —
- * never by hiding buttons.
- *
- * Legacy endpoints are kept for compatibility:
- *   POST /api/staff/login { staffId, pin }   (kitchen-era staff)
- *   POST /api/admin/login { pin }            (legacy owner PIN)
- * Both still work; the UI uses /api/auth/login.
+ * /api/admin/* and /api/staff/* handler via requireOwner()/requireStaff().
  */
 import { ok, readJson, badRequest, clientIp, assertSameOrigin } from '../http';
 import { group, type Handler } from '../route';
@@ -43,14 +37,32 @@ async function signInAccount(
 ) {
   assertSameOrigin(request, env);
   const ip = clientIp(request);
-  await enforce(env, `staff-pin:${ip}`, LIMITS.staffPin.limit, LIMITS.staffPin.window, 'Too many sign-in attempts.');
+  await enforce(
+    env,
+    `staff-pin:${ip}`,
+    LIMITS.staffPin.limit,
+    LIMITS.staffPin.window,
+    'Too many sign-in attempts.',
+  );
 
   await ensureDefaultAdmin(env);
   const account = await findAccount(env, identifier);
 
-  if (!account || !account.active || account.revoked || !(await verifyAccountPassword(account, password))) {
-    await audit(env, { type: 'system', name: 'system' }, 'auth.login.failed', String(identifier ?? '').slice(0, 40), '', ip);
-    throw badRequest(GENERIC, { 'auth-password': GENERIC, 's-pin': GENERIC, 'o-pin': GENERIC });
+  if (
+    !account ||
+    !account.active ||
+    account.revoked ||
+    !(await verifyAccountPassword(account, password))
+  ) {
+    await audit(
+      env,
+      { type: 'system', name: 'system' },
+      'auth.login.failed',
+      String(identifier ?? '').slice(0, 40),
+      '',
+      ip,
+    );
+    throw badRequest(GENERIC, { 'auth-password': GENERIC });
   }
 
   const prior = await hit(env, `staff-pin:${ip}`, LIMITS.staffPin.limit, LIMITS.staffPin.window);
@@ -93,28 +105,20 @@ async function signInAccount(
     { role: isAdmin ? 'admin' : 'staff', user },
     {
       cacheSeconds: 0,
-      // Never let a stale cookie from the other role ride along with this
-      // session. Cleared first so the new session cookie is the last
-      // Set-Cookie header — clients that keep only one header still sign in.
-      headers: { 'set-cookie': clearCookie(isAdmin ? 'staff' : 'owner', opts) },
+      headers: { 'set-cookie': sessionCookie(isAdmin ? 'owner' : 'staff', token, opts) },
     },
   );
-  res.headers.append(
-    'set-cookie',
-    sessionCookieFor(isAdmin ? 'owner' : 'staff', token, opts),
-  );
+  res.headers.append('set-cookie', clearCookie(isAdmin ? 'staff' : 'owner', opts));
   return res;
-}
-
-function sessionCookieFor(name: 'staff' | 'owner', value: string, opts: ReturnType<typeof cookieOptions>) {
-  return sessionCookie(name, value, opts);
 }
 
 const login: Handler = async ({ env, request }) => {
   const body = await readJson<{ username?: string; password?: string; pin?: string }>(request);
   const username = String(body.username ?? '').trim();
   const password = String(body.password ?? body.pin ?? '').trim();
-  if (!username) throw badRequest('Enter your username.', { 'auth-username': 'Enter your username.' });
+  if (!username) {
+    throw badRequest('Enter your username.', { 'auth-username': 'Enter your username.' });
+  }
   const problem = accountPasswordProblem(password);
   if (problem) throw badRequest(problem, { 'auth-password': problem });
   return signInAccount(env, request, username, password);
@@ -127,7 +131,12 @@ const session: Handler = async ({ env, request }) => {
       {
         signedIn: true,
         role: 'admin',
-        user: { id: owner.accountId ?? 'owner', username: owner.username ?? null, name: owner.name, accountRole: 'admin' },
+        user: {
+          id: owner.accountId,
+          username: owner.username ?? null,
+          name: owner.name,
+          accountRole: 'admin',
+        },
       },
       { cacheSeconds: 0 },
     );
@@ -138,7 +147,13 @@ const session: Handler = async ({ env, request }) => {
       {
         signedIn: true,
         role: staff.accountRole === 'admin' ? 'admin' : 'staff',
-        user: { id: staff.staffId, username: staff.username, name: staff.name, role: staff.role, accountRole: staff.accountRole },
+        user: {
+          id: staff.staffId,
+          username: staff.username,
+          name: staff.name,
+          role: staff.role,
+          accountRole: staff.accountRole,
+        },
       },
       { cacheSeconds: 0 },
     );
@@ -152,10 +167,24 @@ const logout: Handler = async ({ env, request }) => {
   const ownerSession = await readSession(env, COOKIE_OWNER, request).catch(() => null);
   const staffSession = await readSession(env, COOKIE_STAFF, request).catch(() => null);
   if (ownerSession?.k === 'owner') {
-    await audit(env, { type: 'owner', name: ownerSession.name ?? 'Owner' }, 'auth.owner.signout', '', '', clientIp(request));
+    await audit(
+      env,
+      { type: 'owner', name: ownerSession.name ?? 'Owner' },
+      'auth.owner.signout',
+      '',
+      '',
+      clientIp(request),
+    );
   }
   if (staffSession?.k === 'staff') {
-    await audit(env, { type: 'staff', name: staffSession.name ?? 'Staff' }, 'auth.staff.signout', '', '', clientIp(request));
+    await audit(
+      env,
+      { type: 'staff', name: staffSession.name ?? 'Staff' },
+      'auth.staff.signout',
+      '',
+      '',
+      clientIp(request),
+    );
   }
   const res = ok({ message: 'Signed out.' }, { cacheSeconds: 0 });
   res.headers.append('set-cookie', clearCookie('owner', opts));

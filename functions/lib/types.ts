@@ -5,25 +5,19 @@ export interface Env {
   DB: D1Database;
   /** Pages static asset binding */
   ASSETS?: { fetch(request: Request): Promise<Response> };
-  /** Deployment environment: "development" | "demo" | "preview" | "production" */
+  /** Deployment environment: "development" | "preview" | "production" */
   ENVIRONMENT?: string;
-  /** Explicit opt-in pitch/demo flag ("true" only in [env.demo]; ignored when ENVIRONMENT="production"). */
-  DEMO_MODE?: string;
   /** Non-production sandbox iframe preview flag (never active when ENVIRONMENT="production"). */
   PREVIEW_FRAME_ALLOW?: string;
-  /** HMAC key for session cookies (required in all non-demo environments, >= 16 chars). */
+  /** HMAC key for session cookies (required outside local development, >= 16 chars). */
   SESSION_SECRET?: string;
-  /** Optional owner credential: "<salt>:<sha256hex>", "sha256:<hex>" or bare hex. */
-  OWNER_PIN_HASH?: string;
   /** Paystack secret key. Absent → automated M-Pesa STK is not live. */
   PAYSTACK_SECRET_KEY?: string;
   PAYSTACK_PUBLIC_KEY?: string;
   SITE_NAME?: string;
-  /** Canonical origin used for canonical URLs, Open Graph images and Merchant feed. */
+  /** Canonical origin used for canonical URLs and Open Graph images. */
   SITE_URL?: string;
   SITE_ORIGIN?: string;
-  /** IndexNow key. When set, menu/campaign/review saves ping search indexes. */
-  INDEXNOW_KEY?: string;
 }
 
 export type Role = 'Kitchen' | 'Packing' | 'Dispatch' | 'Staff' | 'Admin';
@@ -33,7 +27,7 @@ export type AccountRole = 'admin' | 'staff';
 
 export interface SessionPayload {
   k: 'staff' | 'owner';
-  /** staff row id, or 'owner' for the legacy owner_credentials session */
+  /** staff row id */
   id: string;
   name?: string;
   role?: Role;
@@ -41,19 +35,11 @@ export interface SessionPayload {
   accountRole?: AccountRole;
   /**
    * Fingerprint of the credential + session_epoch the session was issued against.
-   * Rotating PINs, pausing, or revoking immediately invalidates existing cookies.
+   * Rotating passwords, disabling, or deleting immediately invalidates existing cookies.
    */
   fp?: string;
   /** unix seconds */
   exp: number;
-}
-
-export interface OwnerCredentialRow {
-  id: number;
-  pin_hash: string;
-  pin_salt: string;
-  session_epoch: number;
-  updated_at: number;
 }
 
 export interface ProductRow {
@@ -81,7 +67,7 @@ export interface PublicProduct {
   description: string;
   img: string;
   tone: string;
-  /** stock AND meat live — the only thing the storefront may sell. */
+  /** In stock on the live menu. */
   available: boolean;
   soldOut: boolean;
 }
@@ -93,20 +79,6 @@ export interface AreaRow {
   kind: 'rider' | 'pickup';
   position: number;
   active: number;
-}
-
-export interface CouponRow {
-  id: number;
-  code: string;
-  kind: 'pct' | 'fixed';
-  pct: number;
-  amount: number;
-  min_spend: number;
-  expires_at: number | null;
-  active: number;
-  max_uses: number | null;
-  uses: number;
-  created_at: number;
 }
 
 export interface OrderRow {
@@ -136,10 +108,6 @@ export interface OrderRow {
   prompts_sent: number;
   rider_name: string;
   rider_phone: string;
-  utm_source?: string | null;
-  utm_medium?: string | null;
-  utm_campaign?: string | null;
-  referrer?: string | null;
   created_at: number;
   updated_at: number;
   ready_at: number | null;
@@ -181,5 +149,3 @@ export interface OrderItemRow {
   qty: number;
   note: string;
 }
-
-export type Campaign = 'standard' | 'christmas' | 'easter';

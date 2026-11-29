@@ -1,10 +1,7 @@
 /**
  * Adversarial regression suite.
  *
- * Every test here exists because a real attack, crash or leak got past the
- * other suites. They are grouped by the thing being defended, not by the file
- * that was wrong, because the next bug is unlikely to be in the same file:
- *
+ * Defends:
  *   malformed input    — no request body shape may produce a 500
  *   money              — the server's arithmetic, and only the server's
  *   the state machine  — nothing reaches "out for delivery" unpaid
@@ -12,21 +9,18 @@
  *   identity           — roles, sessions, and what each may read
  *   stored input       — hostile strings survive a round trip inert
  *   crawlers           — real 404s, absolute URLs, one canonical per page
- *   client internals   — pollers that do not accumulate handlers
- *
- * Runs against the live server on PB_BASE, like every other suite.
+ *   client internals   — pollers, ESM imports, and deleted dead files
  */
 import { test, describe, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = process.env.PB_BASE ?? 'http://127.0.0.1:8788';
-/** The local-only secret in .dev.vars, used to sign webhooks like Paystack. */
-const PAYSTACK_SECRET = 'sk_test_perfectbite_local_only';
+const PAYSTACK_SECRET = process.env.PAYSTACK_SECRET_KEY_TEST ?? 'sk_test_perfectbite_local_only';
 
 let ipCounter = 0;
 const nextIp = () => `10.90.${Math.floor(ipCounter / 250) % 250}.${(ipCounter++ % 250) + 1}`;
@@ -55,7 +49,6 @@ const get = (p, o) => call('GET', p, o);
 
 const customer = () => ({
   name: 'Audit Tester',
-  /* 07XX XXX XXX — exactly ten digits, the only shape the shop accepts. */
   phone: '07' + String(10 + Math.floor(Math.random() * 89)) + String(100000 + Math.floor(Math.random() * 899999)),
   area: 'Kilimani',
   street: 'Wood Avenue',
@@ -64,27 +57,24 @@ const customer = () => ({
 
 const orderBody = (items = [{ id: 'classic', qty: 1 }], extra = {}) => ({ items, customer: customer(), ...extra });
 
-/** Create an order and return it as the API does. */
 async function newOrder(items, extra) {
   const res = await call('POST', '/api/orders', { body: orderBody(items, extra) });
   assert.equal(res.status, 200, `could not create an order: ${res.text}`);
   return res.data.order;
 }
 
-async function staffCookie(pin = '1111') {
-  const roster = (await get('/api/staff/roster')).data.staff;
-  const res = await call('POST', '/api/staff/login', { body: { staffId: roster[0].id, pin } });
+async function staffCookie(password = '1111', username = 'cook') {
+  const res = await call('POST', '/api/auth/login', { body: { username, password } });
   assert.equal(res.status, 200, `staff login failed: ${res.text}`);
   return (res.headers.getSetCookie?.() ?? [])[0]?.split(';')[0] ?? '';
 }
 
 async function ownerCookie() {
-  const res = await call('POST', '/api/admin/login', { body: { pin: '2540' } });
+  const res = await call('POST', '/api/auth/login', { body: { username: 'admin', password: '0000' } });
   assert.equal(res.status, 200, `owner login failed: ${res.text}`);
   return (res.headers.getSetCookie?.() ?? [])[0]?.split(';')[0] ?? '';
 }
 
-/** Walk a fresh order to `status` using the real endpoints. */
 async function advanceTo(order, status) {
   const staff = await staffCookie();
   for (let to = 1; to <= status; to++) {
@@ -96,7 +86,6 @@ async function advanceTo(order, status) {
   return order;
 }
 
-/** A ready-to-pay order (status 2). */
 async function readyOrder() {
   const o = await newOrder();
   await advanceTo(o, 2);
@@ -141,18 +130,10 @@ before(async () => {
 /* -------------------------------------------------------------------------- */
 
 describe('no request body shape can produce a 500', () => {
-  /*
-   * `readJson` used to hand back whatever JSON.parse produced, and every
-   * handler destructures it. Valid JSON that is not an object therefore became
-   * a TypeError and a 500 on almost every public POST endpoint.
-   */
   const ENDPOINTS = [
     ['POST', '/api/orders'],
-    ['POST', '/api/coupons/verify'],
-    ['POST', '/api/leads'],
     ['POST', '/api/orders/lookup'],
-    ['POST', '/api/staff/login'],
-    ['POST', '/api/admin/login']
+    ['POST', '/api/auth/login']
   ];
   const BODIES = ['null', '[]', '"a string"', '42', 'true', '{}'];
 
@@ -182,13 +163,13 @@ describe('no request body shape can produce a 500', () => {
 });
 
 /* -------------------------------------------------------------------------- */
-/* Money                                                                      */
+/* Money & stock                                                              */
 /* -------------------------------------------------------------------------- */
 
 describe('the server prices the order, and only the server', () => {
   test('client-supplied totals, fees and discounts are ignored', async () => {
     const res = await call('POST', '/api/orders', {
-      body: orderBody([{ id: 'classic', qty: 1 }], { price: 1, total: 1, subtotal: 1, fee: 0, discount: 99999, deliveryFee: 0 })
+      body: orderBody([{ id: 'classic', qty: 1 }], { price: 1, total: 1, subtotal: 1, fee: 0, discount: 99999, coupon: 'WELCOME10', deliveryFee: 0 })
     });
     assert.equal(res.status, 200);
     const o = res.data.order;
@@ -196,9 +177,9 @@ describe('the server prices the order, and only the server', () => {
     const classic = boot.products.find(p => p.id === 'classic');
     const area = boot.areas.find(a => a.name === 'Kilimani');
     assert.equal(o.subtotal, classic.price, 'subtotal must come from D1, not the request');
-    assert.equal(o.discount, 0, 'an unsent coupon cannot discount');
+    assert.equal(o.discount, 0, 'discounts cannot be smuggled');
     assert.equal(o.fee, area.fee, 'the delivery fee must come from the areas table');
-    assert.equal(o.total, classic.price + area.fee, 'total must be subtotal − discount + fee');
+    assert.equal(o.total, classic.price + area.fee, 'total must be subtotal + fee');
     assert.ok(Number.isInteger(o.total), 'money is whole shillings');
   });
 
@@ -207,7 +188,6 @@ describe('the server prices the order, and only the server', () => {
       const res = await call('POST', '/api/orders', { body: orderBody([{ id: 'classic', qty }]) });
       assert.ok(res.status >= 400 && res.status < 500, `qty=${JSON.stringify(qty)} → ${res.status}`);
     }
-    /* The one valid case, to prove the guard is not simply refusing everything. */
     const ok = await call('POST', '/api/orders', { body: orderBody([{ id: 'classic', qty: 20 }]) });
     assert.equal(ok.status, 200);
   });
@@ -223,35 +203,6 @@ describe('the server prices the order, and only the server', () => {
       assert.ok(res.status >= 400 && res.status < 500, `${JSON.stringify(body).slice(0, 60)} → ${res.status}`);
     }
   });
-
-  test('a coupon can never make the total zero or negative', async () => {
-    const owner = await ownerCookie();
-    /* The owner UI caps percentage at 90, so the arithmetic cannot reach zero. */
-    for (const pct of [100, 150, -50, 0.5, 'ninety']) {
-      const res = await call('POST', '/api/admin/coupons', { body: { code: 'AUDIT' + pct, pct }, headers: { cookie: owner } });
-      assert.equal(res.status, 400, `pct=${pct} must be refused`);
-    }
-    const boot = (await get('/api/bootstrap')).data;
-    const cheapest = Math.min(...boot.products.map(p => p.price));
-    const res = await call('POST', '/api/orders', { body: orderBody([{ id: 'classic', qty: 1 }], { coupon: 'WELCOME10' }) });
-    assert.equal(res.status, 200);
-    assert.ok(res.data.order.total > 0, 'a real order must always have a positive total');
-    assert.ok(res.data.order.total >= cheapest * 0.1, 'a 10% code cannot discount more than 90%');
-  });
-
-  test('coupon use is counted, and max_uses is enforced under concurrency', async () => {
-    const owner = await ownerCookie();
-    const code = 'AUDONCE' + Math.floor(Math.random() * 9000);
-    const created = await call('POST', '/api/admin/coupons', { body: { code, pct: 10, maxUses: 1 }, headers: { cookie: owner } });
-    assert.equal(created.status, 200, created.text);
-
-    const attempts = await Promise.all(Array.from({ length: 10 }, () =>
-      call('POST', '/api/orders', { body: orderBody([{ id: 'classic', qty: 1 }], { coupon: code }) })
-    ));
-    assert.ok(attempts.every(res => res.status === 200), attempts.map(res => `${res.status}: ${res.text}`).join('\n'));
-    assert.equal(attempts.filter(res => res.data.order.discount > 0).length, 1, 'a max_uses=1 code discounts only one racing checkout');
-    assert.ok(attempts.every(res => res.data.order.total > 0), 'no coupon race may produce a free or negative order');
-  });
 });
 
 describe('stock and availability are enforced server-side', () => {
@@ -261,14 +212,6 @@ describe('stock and availability are enforced server-side', () => {
     const res = await call('POST', '/api/orders', { body: orderBody([{ id: 'chilli', qty: 1 }]) });
     await call('POST', '/api/admin/products/chilli/stock', { body: { stock: true }, headers: { cookie: owner } });
     assert.equal(res.status, 400, 'a sold-out pack must be refused even if it is in the client bag');
-  });
-
-  test('a meat that is switched off cannot be sold', async () => {
-    const owner = await ownerCookie();
-    await call('POST', '/api/admin/meats', { body: { meat: 'Pork', live: false }, headers: { cookie: owner } });
-    const res = await call('POST', '/api/orders', { body: orderBody([{ id: 'classic', qty: 1 }]) });
-    await call('POST', '/api/admin/meats', { body: { meat: 'Pork', live: true }, headers: { cookie: owner } });
-    assert.equal(res.status, 400, 'a meat that is not live cannot be ordered');
   });
 });
 
@@ -329,7 +272,6 @@ describe('nothing is dispatched unpaid', () => {
       const first = await call('POST', `/api/staff/orders/${a.id}/receipt`, { body: { receipt: code }, headers: { cookie: staff } });
       assert.equal(first.status, 200, first.text);
 
-      /* Same code, different case and padding: the database must still refuse. */
       for (const variant of [code, code.toLowerCase(), `  ${code}  `]) {
         const res = await call('POST', `/api/staff/orders/${b.id}/receipt`, { body: { receipt: variant }, headers: { cookie: staff } });
         assert.equal(res.status, 409, `"${variant}" should be refused as already used`);
@@ -340,11 +282,6 @@ describe('nothing is dispatched unpaid', () => {
   });
 
   test('every way of entering a receipt applies the same rule', async () => {
-    /*
-     * The kitchen form said 6–20 characters and `markPaid` said 6–40, so a real
-     * 21-character reference was refused by the form and accepted by the API.
-     * Both paths now go through one validator, so this asserts a single answer.
-     */
     const owner = await ownerCookie();
     await call('PUT', '/api/admin/settings', { body: { offline: true }, headers: { cookie: owner } });
     try {
@@ -363,7 +300,6 @@ describe('nothing is dispatched unpaid', () => {
         assert.equal(res.status, expected, `${JSON.stringify(receipt)} (${why}) → ${res.status}: ${res.text}`);
       }
 
-      /* The same code through the owner console must be judged identically. */
       const o1 = await readyOrder();
       const ownerLong = await call('POST', `/api/admin/orders/${o1.id}/receipt`, {
         body: { receipt: 'OWNER-REF-' + Math.random().toString(36).slice(2, 12).toUpperCase() },
@@ -437,7 +373,6 @@ describe('a webhook is only believed when it is really Paystack', () => {
   });
 
   test('a signed event for the wrong currency does not release the pack', async () => {
-    /* KSh 1,350 and ₹1,350 are not the same money. */
     const o = await readyOrder();
     const res = await postWebhook(chargeEvent(o, { currency: 'USD' }));
     assert.equal(res.status, 400);
@@ -482,20 +417,16 @@ function order90(o) {
 /* -------------------------------------------------------------------------- */
 
 describe('roles stay in their lane', () => {
-  const PUBLIC_ADMIN_ROUTES = new Set(['GET /session', 'POST /login', 'POST /logout']);
-
   test('a kitchen session cannot reach any owner endpoint', async () => {
     const routes = readFileSync(join(root, 'functions/lib/routes/admin.ts'), 'utf8');
-    const found = [...routes.matchAll(/\['(GET|POST|PUT|DELETE)', '([^']+)'/g)]
-      .map(m => `${m[1]} ${m[2]}`)
-      .filter(r => !PUBLIC_ADMIN_ROUTES.has(r));
-    assert.ok(found.length > 20, 'the route table should have been found');
+    const found = [...routes.matchAll(/\['(GET|POST|PUT|DELETE)', '([^']+)'/g)].map(m => `${m[1]} ${m[2]}`);
+    assert.ok(found.length >= 15, `expected admin route table, found ${found.length}`);
 
     const staff = await staffCookie();
     for (const route of found) {
       const [method, path] = route.split(' ');
       const res = await call(method, '/api/admin' + path.replace(':id', 'PB-1042'), {
-        body: method === 'GET' ? undefined : { price: 1, to: 4, pin: '0000', active: true },
+        body: method === 'GET' ? undefined : { price: 1, to: 4, password: '0000', active: true },
         headers: { cookie: staff }
       });
       assert.ok([401, 403].includes(res.status), `staff reached ${method} /api/admin${path} → ${res.status}`);
@@ -504,9 +435,7 @@ describe('roles stay in their lane', () => {
 
   test('an anonymous caller cannot reach any owner endpoint', async () => {
     const routes = readFileSync(join(root, 'functions/lib/routes/admin.ts'), 'utf8');
-    const found = [...routes.matchAll(/\['(GET|POST|PUT|DELETE)', '([^']+)'/g)]
-      .map(m => `${m[1]} ${m[2]}`)
-      .filter(r => !PUBLIC_ADMIN_ROUTES.has(r) && !r.endsWith('/session'));
+    const found = [...routes.matchAll(/\['(GET|POST|PUT|DELETE)', '([^']+)'/g)].map(m => `${m[1]} ${m[2]}`);
     for (const route of found) {
       const [method, path] = route.split(' ');
       const res = await call(method, '/api/admin' + path.replace(':id', '1'), { body: method === 'GET' ? undefined : {} });
@@ -520,9 +449,6 @@ describe('roles stay in their lane', () => {
     assert.equal(res.status, 200);
     const board = res.data;
     const serialised = JSON.stringify(board);
-    // Full ticket detail is expected (prices, totals, discount line), but the
-    // board still never carries revenue aggregates, the product catalogue,
-    // coupon listings or credential material.
     for (const forbidden of ['pin_hash', 'pin_salt', 'coupon', 'utm_source', 'revenue', 'leads', 'products']) {
       assert.equal(serialised.includes(forbidden), false, `the board leaks ${forbidden}`);
     }
@@ -532,38 +458,31 @@ describe('roles stay in their lane', () => {
 
   test('pausing a staff member ends their existing session immediately', async () => {
     const owner = await ownerCookie();
-    const roster = (await get('/api/staff/roster')).data.staff;
-    const target = roster[0];
-    const pin = { s1: '1111', s2: '2222', s3: '3333' }[target.id];
-    const staff = await staffCookie(pin);
-    assert.equal((await get('/api/staff/session', { headers: { cookie: staff } })).data.signedIn, true);
+    const staff = await staffCookie('1111', 'cook');
+    assert.equal((await get('/api/auth/session', { headers: { cookie: staff } })).data.signedIn, true);
 
     try {
-      await call('PUT', `/api/admin/staff/${target.id}`, { body: { active: false }, headers: { cookie: owner } });
-      const after = await get('/api/staff/session', { headers: { cookie: staff } });
+      await call('PUT', '/api/admin/staff/s1', { body: { active: false }, headers: { cookie: owner } });
+      const after = await get('/api/auth/session', { headers: { cookie: staff } });
       assert.equal(after.data.signedIn, false, 'a paused staff cookie must stop working at once');
     } finally {
-      await call('PUT', `/api/admin/staff/${target.id}`, { body: { active: true }, headers: { cookie: owner } });
+      await call('PUT', '/api/admin/staff/s1', { body: { active: true }, headers: { cookie: owner } });
     }
-    /* Re-enabling the row must not resurrect the old cookie. */
-    assert.equal((await get('/api/staff/session', { headers: { cookie: staff } })).data.signedIn, false);
+    assert.equal((await get('/api/auth/session', { headers: { cookie: staff } })).data.signedIn, false);
   });
 
-  test('rotating a staff PIN ends their existing session immediately', async () => {
+  test('rotating a staff password ends their existing session immediately', async () => {
     const owner = await ownerCookie();
-    const roster = (await get('/api/staff/roster')).data.staff;
-    const target = roster[0];
-    const pin = { s1: '1111', s2: '2222', s3: '3333' }[target.id];
-    const staff = await staffCookie(pin);
+    const staff = await staffCookie('1111', 'cook');
     try {
-      await call('PUT', `/api/admin/staff/${target.id}`, { body: { pin: '9753' }, headers: { cookie: owner } });
+      await call('PUT', '/api/admin/staff/s1', { body: { password: '9753' }, headers: { cookie: owner } });
       assert.equal(
-        (await get('/api/staff/session', { headers: { cookie: staff } })).data.signedIn,
+        (await get('/api/auth/session', { headers: { cookie: staff } })).data.signedIn,
         false,
-        'a session minted against the old PIN must die with it'
+        'a session minted against the old password must die with it'
       );
     } finally {
-      await call('PUT', `/api/admin/staff/${target.id}`, { body: { pin }, headers: { cookie: owner } });
+      await call('PUT', '/api/admin/staff/s1', { body: { password: '1111' }, headers: { cookie: owner } });
     }
   });
 
@@ -577,19 +496,20 @@ describe('roles stay in their lane', () => {
     }
   });
 
-  test('a PIN cannot be brute-forced from one address', async () => {
+  test('a password cannot be brute-forced from one address', async () => {
     const ip = '10.90.250.250';
-    const roster = (await get('/api/staff/roster')).data.staff;
     for (let i = 1; i <= 5; i++) {
-      const res = await call('POST', '/api/staff/login', { body: { staffId: roster[0].id, pin: '000' + i }, ip });
+      const res = await call('POST', '/api/auth/login', { body: { username: 'cook', password: '000' + i }, ip });
       assert.equal(res.status, 400, `attempt ${i} should be a plain rejection`);
     }
-    const blocked = await call('POST', '/api/staff/login', { body: { staffId: roster[0].id, pin: '1111' }, ip });
+    const blocked = await call('POST', '/api/auth/login', { body: { username: 'cook', password: '1111' }, ip });
     assert.equal(blocked.status, 429, 'the sixth attempt from one address must be locked out');
 
     const ownerIp = '10.90.250.251';
-    for (let i = 1; i <= 5; i++) await call('POST', '/api/admin/login', { body: { pin: '000' + i }, ip: ownerIp });
-    const ownerBlocked = await call('POST', '/api/admin/login', { body: { pin: '2540' }, ip: ownerIp });
+    for (let i = 1; i <= 5; i++) {
+      await call('POST', '/api/auth/login', { body: { username: 'admin', password: '900' + i }, ip: ownerIp });
+    }
+    const ownerBlocked = await call('POST', '/api/auth/login', { body: { username: 'admin', password: '0000' }, ip: ownerIp });
     assert.equal(ownerBlocked.status, 429);
   });
 
@@ -648,11 +568,6 @@ describe('hostile customer input survives a round trip inert', () => {
     assert.equal(created.status, 200, created.text);
     const { id, trackingToken } = created.data.order;
 
-    /*
-     * The tracker route ships the shell and the client paints the ticket, so
-     * the payload never reaches a server-rendered document. The real proof is
-     * to render the tracker view with the order the server just stored.
-     */
     const { parseHTML } = await import('linkedom');
     const { window } = parseHTML('<html><body><div id="main"></div></body></html>');
     const saved = { document: globalThis.document, window: globalThis.window, location: globalThis.location };
@@ -669,12 +584,6 @@ describe('hostile customer input survives a round trip inert', () => {
       Object.assign(globalThis, saved);
     }
 
-    /*
-     * And the JSON that the kitchen and owner panels render from must round-trip
-     * the value byte-for-byte. The API must not pre-escape it: the client's
-     * `esc()` is the single place escaping happens, and double-escaping would
-     * show customers `&lt;img…` as literal text.
-     */
     const staff = await staffCookie();
     const owner = await ownerCookie();
 
@@ -695,27 +604,7 @@ describe('hostile customer input survives a round trip inert', () => {
     }
   });
 
-  test('a hostile lead and review cannot inject into the public pages', async () => {
-    await call('POST', '/api/leads', { body: { phone: customer().phone, meat: payload } });
-
-    /* Reviews are moderated, so this asserts the moderation gate, not the escaping. */
-    const review = await call('POST', '/api/orders/PB-1039/review?t=demo-token-1039', {
-      body: { rating: 5, body: payload, name: XSS[1] }
-    });
-    assert.ok([200, 409].includes(review.status), review.text);
-
-    const home = await get('/');
-    for (const bad of ['<img src=x onerror', '<script>window.__xss']) {
-      assert.equal(home.text.includes(bad), false, `the homepage rendered live markup: ${bad}`);
-    }
-  });
-
   test('the client never interpolates a raw value into an attribute', async () => {
-    /*
-     * The markup builders are template strings assigned to innerHTML. This
-     * drives every exported view function with hostile data and parses the
-     * result, so an unescaped interpolation fails here rather than in a browser.
-     */
     const { parseHTML } = await import('linkedom');
     const { window } = parseHTML('<html><body><div id="main"></div><div id="dialog"></div><div id="toast"></div></body></html>');
     const saved = { document: globalThis.document, window: globalThis.window, localStorage: globalThis.localStorage };
@@ -734,27 +623,44 @@ describe('hostile customer input survives a round trip inert', () => {
       const { state } = await import('../src/store.js');
       const hostile = {
         id: XSS[3], name: payload, short: XSS[2], img: XSS[1], price: 1100, available: true, stock: 1,
-        meat: 'Pork', desc: payload, role: XSS[2], phone: XSS[1], fee: 250, kind: 'rider', status: 2,
-        statusLabel: XSS[2], statusHint: payload, total: 1350, qty: 1, note: XSS[3], code: XSS[1],
-        pct: 10, rating: 5, body: payload, productId: 'x1', label: XSS[2], key: XSS[3], value: payload,
-        message: payload, area: payload, street: XSS[2], landmark: payload, createdAt: Date.now(), updatedAt: Date.now()
+        meat: 'Pork', desc: payload, description: payload, role: XSS[2], username: XSS[2], phone: XSS[1],
+        fee: 250, kind: 'rider', status: 2, statusLabel: XSS[2], statusHint: payload, total: 1350,
+        qty: 1, note: XSS[3], label: XSS[2], key: XSS[3], value: payload, message: payload,
+        area: payload, street: XSS[2], landmark: payload, createdAt: Date.now(), updatedAt: Date.now()
       };
       state.boot = {
-        demoMode: true, products: [hostile], areas: [hostile], meats: { Pork: true, [payload]: false },
-        meatOrder: ['Pork', payload], campaign: 'standard', campaignHeadline: XSS[2], campaignRibbon: XSS[1],
-        settings: { whatsapp: '254700000000', phone: payload, videos: { grill: payload }, deliveryNote: XSS[2] },
-        reviews: [hostile], reviewsSummary: { count: 1, average: 5 },
-        marketing: { shareText: XSS[1], googleReviewUrl: payload, ga4Id: XSS[3] },
-        coupons: [hostile], staff: [hostile], leads: [hostile], orders: [hostile], audit: [hostile],
-        daily: [hostile], channels: [hostile], campaigns: [hostile], pending: 1, days: 30,
-        menu: { products: [hostile], meats: { [payload]: false } },
-        traction: { channels: [hostile], campaigns: [hostile], daily: [hostile], totalOrders: 1 }
+        products: [hostile],
+        areas: [hostile],
+        paystackLive: false,
+        settings: { whatsapp: '254700000000', phone: payload, deliveryNote: XSS[2] }
       };
       state.ready = true;
-      Object.assign(state, { me: {}, meError: '', errors: {}, owner: { signedIn: true } });
+      Object.assign(state, {
+        errors: {},
+        owner: {
+          signedIn: true,
+          user: hostile,
+          overview: { stats: { ordersToday: 1, revenueToday: 1000, overdueNow: 0 }, daily: [hostile] },
+          products: [hostile],
+          areas: [hostile],
+          pricing: { products: [hostile], areas: [hostile], history: [hostile] },
+          staff: [hostile],
+          orders: [hostile],
+          audit: [hostile],
+          mpesa: { status: { state: 'not_configured', label: payload, detail: XSS[2] }, settings: hostile, logs: [hostile] },
+          settings: { offline: false, deliveryNote: XSS[2], phone: payload, whatsapp: XSS[1], expectedMinutes: 45 }
+        }
+      });
 
-      const order = { ...hostile, items: [hostile], customer: { name: payload, phone: XSS[2], area: XSS[1], street: payload, landmark: XSS[3] }, rider: { name: payload, phone: XSS[2] }, times: {}, allowedNext: 3 };
-      const argsets = [undefined, '', 'x1', 'today', 'menu', order, hostile, [hostile]];
+      const order = {
+        ...hostile,
+        items: [hostile],
+        customer: { name: payload, phone: XSS[2], area: XSS[1], street: payload, landmark: XSS[3] },
+        rider: { name: payload, phone: XSS[2] },
+        times: {},
+        allowedNext: 3
+      };
+      const argsets = [undefined, '', 'x1', 'today', 'menu', 'pricing', 'team', 'mpesa', 'audit', 'settings', order, hostile, [hostile]];
       const modules = ['home', 'shop', 'marketing', 'track', 'admin', 'staff'];
 
       let checked = 0;
@@ -774,7 +680,7 @@ describe('hostile customer input survives a round trip inert', () => {
             try {
               html = mod[fn](arg, hostile);
             } catch {
-              continue; /* a function refusing hostile input is not a failure */
+              continue;
             }
             if (typeof html !== 'string') continue;
             checked++;
@@ -789,7 +695,7 @@ describe('hostile customer input survives a round trip inert', () => {
           }
         }
       }
-      assert.ok(checked > 100, `expected a broad sweep, only checked ${checked} renders`);
+      assert.ok(checked > 80, `expected a broad sweep, only checked ${checked} renders`);
       assert.deepEqual(offenders, [], 'a template interpolated hostile data without escaping');
     } finally {
       Object.assign(globalThis, saved);
@@ -802,38 +708,44 @@ describe('hostile customer input survives a round trip inert', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('a search engine sees a shop, not a shell', () => {
-  test('an unknown path is a real 404, not a soft 200', async () => {
-    /* Pages' SPA fallback answers everything with the shell at 200; that would
-       let Google index a dead URL and rank it against the homepage. */
-    for (const path of ['/definitely-not-a-page', '/product/not-a-real-pack', '/about/nonsense']) {
+  test('unknown and removed doorway paths are real 404s, not soft 200s', async () => {
+    for (const path of [
+      '/definitely-not-a-page',
+      '/product/not-a-real-pack',
+      '/about/nonsense',
+      '/pork-sausages-nairobi',
+      '/cheese-sausages-kenya',
+      '/choma-packs-nairobi'
+    ]) {
       const res = await fetch(BASE + path, { headers: { 'cf-connecting-ip': nextIp() }, redirect: 'manual' });
       const text = await res.text();
       assert.equal(res.status, 404, `${path} must 404, got ${res.status}`);
       assert.match(text, /noindex/i, `${path} should tell crawlers not to keep it`);
     }
+    const feed = await fetch(BASE + '/merchant-feed.xml', { headers: { 'cf-connecting-ip': nextIp() }, redirect: 'manual' });
+    assert.equal(feed.status, 404, '/merchant-feed.xml must 404');
   });
 
   test('every deep route still answers 200 on a refresh', async () => {
-    for (const path of ['/order', '/shop', '/track/PB-1042', '/staff', '/admin', '/checkout', '/product/classic', '/about', '/faq', '/contact', '/choma-packs-nairobi']) {
+    for (const path of ['/order', '/shop', '/track/PB-1042', '/staff', '/admin', '/checkout', '/product/classic', '/about', '/faq', '/contact']) {
       const res = await fetch(BASE + path, { headers: { 'cf-connecting-ip': nextIp() }, redirect: 'manual' });
       assert.equal(res.status, 200, `${path} must survive a hard refresh`);
     }
   });
 
-  test('canonical, og:image and share text are absolute, never localhost', async () => {
-    for (const path of ['/', '/order', '/pork-sausages-nairobi', '/cheese-sausages-kenya', '/choma-packs-nairobi']) {
+  test('canonical and og:image are absolute, never localhost', async () => {
+    for (const path of ['/', '/order', '/about', '/faq', '/contact']) {
       const { text } = await get(path);
       const canonical = /<link rel="canonical" href="([^"]+)"/.exec(text)?.[1] ?? '';
       const og = /<meta property="og:image" content="([^"]+)"/.exec(text)?.[1] ?? '';
       assert.match(canonical, /^https?:\/\//, `${path} canonical must be absolute`);
       assert.match(og, /^https?:\/\//, `${path} og:image must be absolute`);
-      /* SITE_URL wins over the request origin, so a preview host cannot become canonical. */
       assert.equal(/127\.0\.0\.1|localhost/.test(canonical + og), false, `${path} leaked a local hostname`);
     }
   });
 
-  test('the sitemap and Merchant feed never advertise an internal origin', async () => {
-    for (const path of ['/sitemap.xml', '/merchant-feed.xml', '/robots.txt']) {
+  test('sitemap.xml and robots.txt never advertise an internal origin', async () => {
+    for (const path of ['/sitemap.xml', '/robots.txt']) {
       const { status, text } = await get(path);
       assert.equal(status, 200);
       assert.equal(/127\.0\.0\.1|localhost/.test(text), false, `${path} contains an internal URL`);
@@ -861,16 +773,11 @@ describe('a search engine sees a shop, not a shell', () => {
 });
 
 /* -------------------------------------------------------------------------- */
-/* Client internals                                                           */
+/* Client internals & dead-file removal                                       */
 /* -------------------------------------------------------------------------- */
 
-describe('the client does not accumulate work it never stops', () => {
+describe('the client does not accumulate work or ship dead files', () => {
   test('starting and stopping a poller leaves no handlers behind', async () => {
-    /*
-     * The pollers install a visibilitychange/focus pair to resume instantly.
-     * Clearing the timer alone left those attached, so every visit to a tracker
-     * added two more handlers that all fired on the next tab focus.
-     */
     class Target {
       constructor() {
         this.live = new Set();
@@ -913,12 +820,6 @@ describe('the client does not accumulate work it never stops', () => {
   });
 
   test('a poller backs off while the network is down, and resets when it returns', async () => {
-    /*
-     * A tracker left open on a dying connection used to fire a request every
-     * four seconds for as long as the tab stayed open, burning the customer's
-     * data and the shop's request budget. Consecutive failures must slow down
-     * and a success must snap straight back to the normal interval.
-     */
     const delays = [];
     const saved = { document: globalThis.document, window: globalThis.window, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
     let calls = 0;
@@ -947,7 +848,6 @@ describe('the client does not accumulate work it never stops', () => {
       assert.ok(Math.max(...waits) >= 30000, `the interval must reach a slow ceiling, got ${waits.join(',')}`);
       assert.ok(Math.max(...waits) <= 60000, `the interval must stay bounded, got ${waits.join(',')}`);
 
-      /* Now let it succeed: the very next wait must be the normal cadence again. */
       delays.length = 0;
       let healthy = 0;
       track.startPolling('PB-1', async () => {
@@ -963,19 +863,27 @@ describe('the client does not accumulate work it never stops', () => {
     }
   });
 
-  test('every import in the client bundle resolves', () => {
-    /*
-     * A dead named import is invisible to esbuild (it bundles on demand) but
-     * breaks the real ESM module in a browser: the whole view fails to load.
-     * src/views/track.js imported a non-existent `esc` from store.js this way.
-     */
+  test('dead files stay deleted and every import in the client bundle resolves', () => {
+    for (const dead of [
+      'src/styles.css',
+      'src/geo.js',
+      'src/track-analytics.js',
+      'tools/extract-assets.mjs',
+      'tools/pin-hash.mjs',
+      'docs/reference/perfectbite-v2.html',
+      'docs/reference/perfectbite-v2-source.zip'
+    ]) {
+      assert.equal(existsSync(join(root, dead)), false, `dead file must remain deleted: ${dead}`);
+    }
+
     const files = [
       'src/main.js',
       'src/store.js',
       'src/ui.js',
       'src/api.js',
       'src/router.js',
-      'src/track-analytics.js',
+      'src/pricing.js',
+      'src/seo-copy.js',
       ...readdirSync(join(root, 'src/views')).map(f => 'src/views/' + f)
     ];
     const missing = [];

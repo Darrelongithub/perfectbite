@@ -1,5 +1,5 @@
 /**
- * App chrome: seasonal campaign banner, header, and footer.
+ * App chrome: header and footer.
  * Re-rendered whenever the route or shopping bag changes.
  */
 import { state, bag, theme, ksh, plural } from '../store.js';
@@ -16,68 +16,9 @@ const NAV = [
 export const SOCIAL = [
   ['TikTok', '@perfectbite00', 'https://www.tiktok.com/@perfectbite00'],
   ['Instagram', '@perfectbites254', 'https://www.instagram.com/perfectbites254'],
-  ['Instagram', '@kings_eatz', 'https://www.instagram.com/kings_eatz'],
 ];
 
 const isDark = () => theme.get() === 'dark';
-export const isDemo = () => state.boot?.demoMode === true;
-
-let demoCollapsed = false;
-export function setDemoCollapsed(v) {
-  demoCollapsed = Boolean(v);
-}
-
-export function renderDemoBar(route) {
-  const bar = $('#demoBar');
-  if (!bar) return;
-  if (!isDemo()) {
-    bar.hidden = true;
-    bar.innerHTML = '';
-    return;
-  }
-  bar.hidden = false;
-  bar.classList.toggle('collapsed', demoCollapsed);
-  const here = route?.name;
-  bar.innerHTML = `<div class="wrap">
-    <button type="button" class="demo-toggle" data-act="demo-toggle" aria-expanded="${!demoCollapsed}">
-      <b>Pitch preview</b> <span>${demoCollapsed ? 'Show views' : 'Hide'}</span>
-    </button>
-    <span class="demo-hint">Switch views during the pitch — disabled automatically in production.</span>
-    <nav aria-label="Pitch preview views">
-      <a href="/" ${here === 'home' ? 'aria-current="page"' : ''}>Storefront</a>
-      <a href="/order" ${here === 'order' ? 'aria-current="page"' : ''}>Fast order</a>
-      <a href="/track/PB-1042?t=demo-token-1042" ${here === 'track' ? 'aria-current="page"' : ''}>Live tracker</a>
-      <a href="/staff" ${here === 'kitchen' ? 'aria-current="page"' : ''}>Staff order desk</a>
-      <a href="/admin" ${here === 'admin' ? 'aria-current="page"' : ''}>Admin console</a>
-      <button type="button" data-act="demo-reset">Reset demo data</button>
-    </nav>
-  </div>`;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Seasonal campaign banner                                                   */
-/* -------------------------------------------------------------------------- */
-export function renderBanner(home = true) {
-  const banner = $('#banner');
-  if (!banner) return;
-  const campaign = state.boot?.campaign ?? 'standard';
-  const headline = state.boot?.campaignHeadline ?? '';
-  const ribbon = state.boot?.campaignRibbon ?? state.boot?.campaignMeta?.ribbon ?? '';
-  document.documentElement.dataset.campaign = campaign;
-
-  if ((campaign === 'standard' && !ribbon) || (!headline && !ribbon)) {
-    banner.hidden = true;
-    banner.innerHTML = '';
-    return;
-  }
-
-  banner.hidden = false;
-  banner.innerHTML = `<div class="wrap">
-    ${headline ? `<b>${esc(headline)}</b>` : ''}
-    ${ribbon ? `<span>${esc(ribbon)}</span>` : ''}
-    ${home ? `<a href="/order">Order your pack</a>` : ''}
-  </div>`;
-}
 
 /* -------------------------------------------------------------------------- */
 /* Header                                                                     */
@@ -109,7 +50,6 @@ export function renderHeader(route) {
         `<a href="${href}" ${isActive(href) ? 'aria-current="page"' : ''}>${label}</a>`,
     ).join('')}</nav>
     <div class="end">
-      <button class="icon" data-act="search" aria-label="Search">${icon('search')}</button>
       <button class="icon" data-act="theme" aria-label="Switch to ${isDark() ? 'light' : 'dark'} mode">${icon(
         isDark() ? 'sun' : 'moon',
       )}</button>
@@ -154,7 +94,6 @@ export function renderFooter(route) {
       <li><a href="/about">About</a></li>
       <li><a href="/faq">FAQ</a></li>
       <li><a href="/contact">Contact</a></li>
-      <li><a href="/staff">Owner &amp; staff sign in</a></li>
     </ul></div>
     <div><h4>Find us</h4><ul>
       ${SOCIAL.map(([n, h, u]) => `<li><a href="${u}" target="_blank" rel="noopener">${n} ${h}</a></li>`).join('')}
@@ -179,25 +118,11 @@ export function onScroll() {
   top?.classList.toggle('scrolled', window.scrollY > 60);
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
-  const ribbon = $('#ribbon');
-  if (ribbon) {
-    const offset = (window.scrollY * 0.35) % Math.max(1, ribbon.scrollWidth / 3);
-    ribbon.style.transform = `translateX(${-offset}px)`;
-  }
   const line = $('#line');
   if (line) {
     const box = line.getBoundingClientRect();
     const fill = Math.max(0, Math.min(1, (innerHeight * 0.85 - box.top) / (innerHeight * 0.5)));
     line.style.setProperty('--fill', fill);
-  }
-  for (const img of document.querySelectorAll('[data-spin]')) {
-    const b = img.getBoundingClientRect();
-    if (b.bottom > 0 && b.top < innerHeight) {
-      img.style.setProperty(
-        '--spin',
-        `${(((b.top - innerHeight / 2) / innerHeight) * 28).toFixed(1)}deg`,
-      );
-    }
   }
 }
 

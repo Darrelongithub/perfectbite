@@ -361,6 +361,8 @@ export function head(ctx: RenderContext, meta: PageMeta): string {
       ? '<meta name="robots" content="noindex, nofollow">'
       : '<meta name="robots" content="index, follow, max-image-preview:large">',
     `<link rel="canonical" href="${esc(canonical)}">`,
+    '<link rel="icon" href="/img/logo.png" type="image/png">',
+    '<link rel="apple-touch-icon" href="/img/logo.png">',
     `<meta property="og:type" content="${esc(meta.ogType ?? 'website')}">`,
     `<meta property="og:site_name" content="${esc(BRAND.name)}">`,
     `<meta property="og:title" content="${esc(meta.title)}">`,

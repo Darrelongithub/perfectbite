@@ -56,7 +56,7 @@ export const DEFAULT_FAQ = [
   ],
   [
     'Where do you deliver in Nairobi, and what does it cost?',
-    'We deliver to estates across Nairobi the same day, from KSh 250 (Kilimani, Kileleshwa, Westlands) up to KSh 450 for Rongai. There is also a Pickup Mtaani point at KSh 150. The exact fee for your area is shown at checkout before you order.'
+    'We deliver to estates across Nairobi the same day, {deliveryRange}. {pickupSentence} The exact fee for your estate is shown at checkout before you order — it is the same fee the order is charged at.'
   ],
   [
     'How does “pay when ready” work?',
@@ -99,7 +99,7 @@ export const LANDING_PAGES = {
       {
         h2: 'Same-day delivery across Nairobi',
         body:
-          'Order before mid-afternoon and we deliver the same day to Kilimani, Kileleshwa, Westlands, Lavington, Parklands, South B, South C, Lang’ata, Karen and most other Nairobi estates. Fees start at KSh 250 and the exact amount for your estate is shown at checkout. Prefer to collect? Pickup Mtaani is KSh 150.'
+          'Order before mid-afternoon and we deliver the same day to Kilimani, Kileleshwa, Westlands, Lavington, Parklands, South B, South C, Lang’ata, Karen and most other Nairobi estates. Fees start at {deliveryFrom} and the exact amount for your estate is shown at checkout. {pickupSentence}'
       },
       {
         h2: 'Three ways to have them',
@@ -132,7 +132,7 @@ export const LANDING_PAGES = {
       {
         h2: 'Made in Nairobi, priced in KES, paid by M-Pesa',
         body:
-          'Both flavours are KSh 1,100–1,200 for an 800 g pack. You order without paying, we make and pack them, and then we send an M-Pesa prompt to your phone. No card, no deposit, no account.'
+          'Both flavours are {priceRange} for an 800 g pack. You order without paying, we make and pack them, and then we send an M-Pesa prompt to your phone. No card, no deposit, no account.'
       }
     ],
     keywords: ['cheese sausages kenya', 'gourmet sausages nairobi', 'chilli honey sausages', 'best sausages in kenya']
@@ -160,7 +160,7 @@ export const LANDING_PAGES = {
       {
         h2: 'Order ahead, pay when it is packed',
         body:
-          'Order the morning of your choma and we deliver the same day across Nairobi, from KSh 250 depending on your estate. Nothing is charged until your pack is packed and we send the M-Pesa prompt, so a plan that changes at the last minute costs you nothing.'
+          'Order the morning of your choma and we deliver the same day across Nairobi, from {deliveryFrom} depending on your estate. Nothing is charged until your pack is packed and we send the M-Pesa prompt, so a plan that changes at the last minute costs you nothing.'
       }
     ],
     keywords: ['choma packs nairobi', 'nyama choma sausage', 'bbq packs nairobi', 'sausages for choma kenya']

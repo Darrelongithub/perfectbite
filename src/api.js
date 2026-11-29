@@ -139,13 +139,22 @@ export const api = {
       headers: capHeaders(capability),
     }),
 
-  /* Staff kitchen board */
+  /* Unified owner / staff sign-in */
+  authLogin: (username, password) =>
+    post('/api/auth/login', { username, password }, { redirectOn401: false }),
+  authSession: () => get('/api/auth/session', { redirectOn401: false }),
+  authLogout: () => post('/api/auth/logout', undefined, { redirectOn401: false }),
+
+  /* Staff order desk */
   staffSession: () => get('/api/staff/session', { redirectOn401: false }),
   staffRoster: () => get('/api/staff/roster'),
-  staffLogin: (staffId, pin) =>
-    post('/api/staff/login', { staffId, pin }, { redirectOn401: false }),
+  staffLogin: (username, password) =>
+    post('/api/staff/login', { username, password }, { redirectOn401: false }),
   staffLogout: () => post('/api/staff/logout'),
   staffBoard: (since) => get(`/api/staff/board?since=${since}`, { redirectOn401: false }),
+  staffOrder: (id) => get(`/api/staff/orders/${encodeURIComponent(id)}`, { redirectOn401: false }),
+  staffSetStatus: (id, status, extra = {}) =>
+    post(`/api/staff/orders/${encodeURIComponent(id)}/status`, { status, ...extra }),
   staffAdvance: (id, to, extra = {}) =>
     post(`/api/staff/orders/${encodeURIComponent(id)}/advance`, { to, ...extra }),
   staffReceipt: (id, receipt) =>
@@ -187,12 +196,16 @@ export const api = {
   adminDeleteCoupon: (id) => del(`/api/admin/coupons/${id}`),
 
   adminStaff: () => get('/api/admin/staff'),
-  adminCreateStaff: (name, role, pin) => post('/api/admin/staff', { name, role, pin }),
+  adminCreateStaff: (data) => post('/api/admin/staff', data),
   adminUpdateStaff: (id, data) => put(`/api/admin/staff/${encodeURIComponent(id)}`, data),
   adminRevokeStaff: (id) => del(`/api/admin/staff/${encodeURIComponent(id)}`),
 
   adminSettings: () => get('/api/admin/settings'),
   adminSaveSettings: (data) => put('/api/admin/settings', data),
+  adminMpesa: () => get('/api/admin/mpesa'),
+  adminMpesaTest: () => post('/api/admin/mpesa/test'),
+  adminPricing: () => get('/api/admin/pricing'),
+  adminSavePricing: (data) => put('/api/admin/pricing', data),
 
   adminOrders: (params = {}) =>
     get(
@@ -201,6 +214,8 @@ export const api = {
   adminOrderDetail: (id) => get(`/api/admin/orders/${encodeURIComponent(id)}`),
   adminAdvanceOrder: (id, to, extra = {}) =>
     post(`/api/admin/orders/${encodeURIComponent(id)}/advance`, { to, ...extra }),
+  adminSetOrderStatus: (id, status, extra = {}) =>
+    post(`/api/admin/orders/${encodeURIComponent(id)}/status`, { status, ...extra }),
   adminRecordReceipt: (id, receipt) =>
     post(`/api/admin/orders/${encodeURIComponent(id)}/receipt`, { receipt }),
   adminCancelOrder: (id, reason) =>

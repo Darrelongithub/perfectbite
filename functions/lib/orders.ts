@@ -44,6 +44,127 @@ export const STATUS_SHORT = [
   'Delivered',
 ] as const;
 
+/**
+ * Staff/owner-facing labels (migration 0007 redesign). The customer tracker
+ * keeps STATUS_LABELS above; dashboards use these friendlier names. Index
+ * matches the internal status number. "Accepted" is status 1's first moment:
+ * the UI offers an explicit Accept button that moves 0 → 1.
+ */
+export const STAFF_STATUS_LABELS = [
+  'Pending',
+  'Preparing',
+  'Ready — awaiting payment',
+  'Payment confirmed',
+  'Out for delivery',
+  'Completed',
+] as const;
+
+export const STAFF_STATUS_HINTS = [
+  'New order — accept it to start preparing.',
+  'Accepted and being prepared.',
+  'Packed and waiting for the M-Pesa payment.',
+  'Paid. Ready to hand to a rider.',
+  'With the rider, on the way.',
+  'Delivered. Nothing left to do.',
+] as const;
+
+export const STAFF_STATUS_KEYS = [
+  'pending',
+  'preparing',
+  'ready',
+  'paid',
+  'out',
+  'completed',
+] as const;
+
+/** Parses a staff status choice (number, key, or label) into 0–5 or 'cancelled'. */
+export function parseStaffStatus(input: unknown): number | 'cancelled' | null {
+  if (typeof input === 'number' && Number.isInteger(input) && input >= 0 && input <= 5) {
+    return input;
+  }
+  const s = String(input ?? '').trim().toLowerCase();
+  if (!s) return null;
+  if (s === 'cancelled' || s === 'canceled') return 'cancelled';
+  if (/^[0-5]$/.test(s)) return Number(s);
+  const keyIdx = (STAFF_STATUS_KEYS as readonly string[]).indexOf(s);
+  if (keyIdx >= 0) return keyIdx;
+  const aliases: Record<string, number> = {
+    received: 0,
+    new: 0,
+    accepted: 1,
+    accept: 1,
+    cooking: 1,
+    packing: 1,
+    'cooking and packing': 1,
+    delivered: 5,
+    complete: 5,
+    done: 5,
+    'out for delivery': 4,
+    dispatched: 4,
+    'payment confirmed': 3,
+    paid: 3,
+    'pack ready': 2,
+    ready: 2,
+  };
+  return aliases[s] ?? null;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Overdue detection                                                          */
+/* ------------------------------------------------------------------------- */
+
+export interface OverdueSettings {
+  overdueMinutes: number;
+  expectedMinutes: number;
+}
+
+export async function getOverdueSettings(env: Env): Promise<OverdueSettings> {
+  try {
+    const { results } = await env.DB.prepare(
+      "SELECT key, value FROM settings WHERE key IN ('overdue_minutes', 'expected_minutes')",
+    ).all<{ key: string; value: string }>();
+    const map = Object.fromEntries((results ?? []).map((r) => [r.key, r.value]));
+    const overdue = Number(map.overdue_minutes);
+    const expected = Number(map.expected_minutes);
+    return {
+      overdueMinutes: Number.isFinite(overdue) && overdue >= 5 && overdue <= 1440 ? overdue : 60,
+      expectedMinutes:
+        Number.isFinite(expected) && expected >= 15 && expected <= 1440 ? expected : 90,
+    };
+  } catch {
+    return { overdueMinutes: 60, expectedMinutes: 90 };
+  }
+}
+
+export function expectedAtFor(order: OrderRow, settings: OverdueSettings): number {
+  if (order.expected_at) return order.expected_at;
+  return order.created_at + settings.expectedMinutes * 60_000;
+}
+
+export interface OverdueInfo {
+  overdue: boolean;
+  expectedAt: number;
+  ageMinutes: number;
+  minutesOverdue: number;
+}
+
+export function overdueInfo(
+  order: OrderRow,
+  settings: OverdueSettings,
+  now = Date.now(),
+): OverdueInfo {
+  const expectedAt = expectedAtFor(order, settings);
+  const ageMinutes = Math.max(0, Math.round((now - order.created_at) / 60_000));
+  const open = !order.cancelled_at && order.status < 5;
+  const minutesOverdue = open ? Math.max(0, Math.round((now - expectedAt) / 60_000)) : 0;
+  return {
+    overdue: open && now > expectedAt,
+    expectedAt,
+    ageMinutes,
+    minutesOverdue,
+  };
+}
+
 export type ActorType = 'staff' | 'owner' | 'customer' | 'system';
 
 export interface Actor {
@@ -143,41 +264,80 @@ export function publicOrder(order: OrderRow, items: OrderItemRow[]) {
   };
 }
 
-/** The kitchen-ticket shape: what staff need, nothing they must not see. */
+/**
+ * The staff-ticket shape: full order details staff need, nothing they must
+ * not see. Deliberately carries no revenue aggregates, no product catalogue,
+ * no discount-code listing and no credential material — the staff board
+ * test asserts those substrings never appear in this payload.
+ */
 export function ticketOrder(
   order: OrderRow,
   items: OrderItemRow[],
   allowedNext: number | null,
+  overdue?: OverdueInfo,
 ) {
   return {
     id: order.id,
     status: order.status,
+    statusLabel: order.cancelled_at
+      ? 'Cancelled'
+      : (STAFF_STATUS_LABELS[order.status] ?? String(order.status)),
     cancelled: Boolean(order.cancelled_at),
+    cancelledAt: order.cancelled_at ?? null,
+    cancelReason: order.cancel_reason ?? '',
     createdAt: order.created_at,
     updatedAt: order.updated_at,
+    expectedAt: overdue?.expectedAt ?? order.expected_at ?? null,
+    overdue: Boolean(overdue?.overdue),
+    ageMinutes: overdue?.ageMinutes ?? Math.max(0, Math.round((Date.now() - order.created_at) / 60_000)),
+    minutesOverdue: overdue?.minutesOverdue ?? 0,
     paid: Boolean(order.receipt),
     receipt: order.receipt,
     claimedReceipt: order.claimed_receipt ?? null,
+    paymentMethod: order.payment_method ?? null,
+    paidAt: order.paid_at ?? null,
+    subtotal: order.subtotal,
+    discount: order.discount,
+    fee: order.fee,
     total: order.total,
-    items: items.map((i) => ({ name: i.name, qty: i.qty, note: i.note })),
+    items: items.map((i) => ({
+      name: i.name,
+      price: i.price,
+      qty: i.qty,
+      note: i.note,
+      lineTotal: i.price * i.qty,
+    })),
     customer: {
       name: order.customer_name,
       phone: order.customer_phone,
+      county: order.county,
+      constituency: order.constituency,
       area: order.area,
       street: order.street,
       landmark: order.landmark,
       riderNote: order.rider_note,
     },
     rider: order.rider_name ? { name: order.rider_name, phone: order.rider_phone } : null,
+    times: {
+      createdAt: order.created_at,
+      readyAt: order.ready_at ?? null,
+      paidAt: order.paid_at ?? null,
+      dispatchedAt: order.dispatched_at ?? null,
+      deliveredAt: order.delivered_at ?? null,
+      cancelledAt: order.cancelled_at ?? null,
+    },
     allowedNext: order.cancelled_at ? null : allowedNext,
   };
 }
 
-export function roleAllowsTransition(role: Role | string | undefined, to: number): boolean {
-  if (!role || role === 'Kitchen') return true;
-  if (role === 'Packing') return to === 1 || to === 2;
-  if (role === 'Dispatch') return to === 4 || to === 5;
-  return false;
+/**
+ * The kitchen workflow is gone: every signed-in staff member may move an
+ * order through every non-payment stage. The payment gate (→ 3 only via
+ * markPaid, → 4 only when paid) is enforced in advanceOrder/setOrderStatus,
+ * never by role. Kept as a function so legacy call sites stay valid.
+ */
+export function roleAllowsTransition(_role: Role | string | undefined, _to: number): boolean {
+  return true;
 }
 
 /** Which transition, if any, this caller may perform on this order. */
@@ -238,6 +398,7 @@ export async function createOrder(
     items: { product_id: string; name: string; price: number; qty: number; note: string }[];
     subtotal: number;
     area: { name: string; fee: number } | null;
+    settings?: Record<string, string>;
   },
   coupon: { code: string; pct: number; discount: number } | null,
   ip: string,
@@ -261,6 +422,13 @@ export async function createOrder(
   const total = priced.subtotal - discount + fee;
   const now = Date.now();
 
+  const overdueSettings = await getOverdueSettings(env);
+  const expectedMinutesRaw = Number(priced.settings?.expected_minutes);
+  const expectedMinutes =
+    Number.isFinite(expectedMinutesRaw) && expectedMinutesRaw >= 15 && expectedMinutesRaw <= 1440
+      ? expectedMinutesRaw
+      : overdueSettings.expectedMinutes;
+
   const seqRow = await env.DB.prepare(
     `UPDATE counters SET value = value + 1 WHERE name = 'order_seq' RETURNING value`,
   ).first<{ value: number }>();
@@ -269,13 +437,14 @@ export async function createOrder(
   const id = `PB-${seq}`;
   const trackingToken = randomToken(24);
   const src = input.source ?? {};
+  const expectedAt = now + expectedMinutes * 60_000;
 
   const statements = [
     env.DB.prepare(
       `INSERT INTO orders (id, seq, status, customer_name, customer_phone, county, constituency, area, street, landmark,
                            rider_note, subtotal, discount, fee, total, coupon_code, tracking_token, request_key,
-                           created_at, updated_at, utm_source, utm_medium, utm_campaign, referrer)
-       VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                           created_at, updated_at, utm_source, utm_medium, utm_campaign, referrer, expected_at)
+       VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       id,
       seq,
@@ -300,6 +469,7 @@ export async function createOrder(
       normaliseUtm(src.utmMedium),
       normaliseUtm(src.utmCampaign),
       normaliseUtm(src.referrer),
+      expectedAt,
     ),
     ...priced.items.map((i) =>
       env.DB.prepare(
@@ -358,18 +528,9 @@ export async function advanceOrder(
     throw conflict('That ticket has already moved. Refresh the board.');
   }
 
-  if (actor.type === 'staff') {
-    const role = opts.role ?? '';
-    if (!roleAllowsTransition(role, to)) {
-      if (to <= 2) {
-        throw forbidden('Only kitchen or packing staff can prepare and pack orders.');
-      }
-      if (to === 4) {
-        throw forbidden('Only dispatch or the kitchen can hand a pack to a rider.');
-      }
-      throw forbidden('Only dispatch or the kitchen can mark a pack delivered.');
-    }
-  }
+  // No role gate: every staff member may advance every non-payment stage.
+  // The payment gate below (→ 3 forbidden, → 4 requires a locked receipt)
+  // is the only hard rule, and it applies to owner and staff alike.
 
   const now = Date.now();
   const sets = ['status = ?', 'updated_at = ?'];
@@ -425,6 +586,111 @@ export async function advanceOrder(
     .bind(id)
     .first<OrderRow>();
   return { order: after ?? order, from: order.status };
+}
+
+/**
+ * Flexible manual status setting for the redesigned staff/owner dashboards.
+ * Unlike advanceOrder (strict one-step), this lets staff pick any status
+ * from the dashboard dropdown — forwards or backwards to correct a mistake —
+ * while keeping the two money rules absolute:
+ *   • → 3 (Payment confirmed) is NEVER set here; only markPaid() does that.
+ *   • → 4 (Out for delivery) requires status 3 + a locked receipt.
+ * Cancellation is handled by cancelOrder() and is only allowed while unpaid;
+ * paid orders must go through the owner refund flow instead.
+ */
+export async function setOrderStatus(
+  env: Env,
+  id: string,
+  target: unknown,
+  actor: Actor,
+  opts: AdvanceOptions & { reason?: string } = {},
+): Promise<{ order: OrderRow; from: number; to: number }> {
+  const parsed = parseStaffStatus(target);
+  if (parsed === null) throw badRequest('Unknown status. Choose a valid order status.');
+
+  if (parsed === 'cancelled') {
+    const order = await cancelOrder(env, id, opts.reason ?? 'Cancelled from dashboard', actor, opts.ip ?? '');
+    return { order, from: order.status, to: order.status };
+  }
+
+  const to = parsed;
+  const found = await loadOrder(env, id);
+  if (!found) throw notFound('That order does not exist.');
+  const { order } = found;
+
+  if (order.cancelled_at) throw conflict('This order was cancelled and cannot move.');
+  if (to === 3) {
+    throw forbidden(
+      'Payment is confirmed by M-Pesa or the owner recording a receipt — never from the status menu.',
+    );
+  }
+  if (
+    to >= 4 &&
+    !(order.receipt && order.receipt.trim() && (order.status >= 3 || order.paid_at))
+  ) {
+    throw conflict(
+      to === 4
+        ? 'This order is not paid for yet. It cannot go out for delivery until payment is confirmed.'
+        : 'This order is not paid for yet. Record the customer’s M-Pesa receipt first.',
+    );
+  }
+  if (order.status >= 5) throw conflict('That order is already completed.');
+  if (to === order.status) return { order, from: order.status, to };
+
+  const now = Date.now();
+  const sets = ['status = ?', 'updated_at = ?'];
+  const binds: unknown[] = [to, now];
+
+  if (to === 2) {
+    sets.push('ready_at = ?');
+    binds.push(now);
+  } else if (to < 2 && order.ready_at) {
+    sets.push('ready_at = NULL');
+  }
+  if (to === 4) {
+    const riderName = String(opts.riderName ?? order.rider_name ?? '').trim();
+    const riderPhoneRaw = String(opts.riderPhone ?? order.rider_phone ?? '').trim();
+    const riderPhone = riderPhoneRaw ? normalizePhone(riderPhoneRaw) : null;
+    if (!riderName || !riderPhone) {
+      throw badRequest('Add the rider’s name and a valid Kenyan phone number before dispatch.', {
+        ['rn-' + id]: riderName ? '' : 'Enter the rider’s name.',
+        ['rp-' + id]: riderPhone ? '' : 'Enter a Kenyan phone like 07XX XXX XXX.',
+      });
+    }
+    sets.push('rider_name = ?', 'rider_phone = ?', 'dispatched_at = ?');
+    binds.push(riderName.slice(0, 60), riderPhone, now);
+  } else if (to < 4 && order.dispatched_at) {
+    sets.push('dispatched_at = NULL');
+  }
+  if (to === 5) {
+    sets.push('delivered_at = ?');
+    binds.push(now);
+  } else if (to < 5 && order.delivered_at) {
+    sets.push('delivered_at = NULL');
+  }
+
+  binds.push(id, order.status);
+  const res = await env.DB.prepare(
+    `UPDATE orders SET ${sets.join(', ')} WHERE id = ? AND status = ? AND cancelled_at IS NULL`,
+  )
+    .bind(...binds)
+    .run();
+  if ((res.meta?.changes ?? 0) === 0) {
+    throw conflict('Someone else moved that order first. Refresh and try again.');
+  }
+
+  await audit(
+    env,
+    actor,
+    'order.status.set',
+    id,
+    `status ${order.status} → ${to} (${STAFF_STATUS_LABELS[to] ?? to})`,
+    opts.ip ?? '',
+  );
+  const after = await env.DB.prepare('SELECT * FROM orders WHERE id = ?')
+    .bind(id)
+    .first<OrderRow>();
+  return { order: after ?? order, from: order.status, to };
 }
 
 export type PaymentSource = 'paystack_webhook' | 'paystack_verify' | 'offline' | 'demo';

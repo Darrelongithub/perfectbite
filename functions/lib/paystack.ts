@@ -25,6 +25,43 @@ export function paystackMode(env: Env): 'live' | 'test' | 'unconfigured' {
   return 'test';
 }
 
+export type MpesaState = 'active' | 'manual' | 'awaiting';
+
+export interface MpesaStatus {
+  state: MpesaState;
+  label: string;
+  stkLive: boolean;
+  mode: 'live' | 'test' | 'unconfigured';
+  tillConfigured: boolean;
+  paybillConfigured: boolean;
+  offlineEnabled: boolean;
+}
+
+/**
+ * Owner-facing M-Pesa readiness. The secret key itself is NEVER read here
+ * beyond its presence/mode — it lives only as a Cloudflare Pages secret
+ * (PAYSTACK_SECRET_KEY) and is never stored in D1 or returned by any API.
+ */
+export function mpesaStatus(
+  env: Env,
+  settings: Record<string, string> = {},
+): MpesaStatus {
+  const live = stkLive(env);
+  const mode = paystackMode(env);
+  const tillConfigured = Boolean((settings.mpesa_till ?? '').trim());
+  const paybillConfigured = Boolean((settings.mpesa_paybill ?? '').trim());
+  const offlineEnabled = settings.offline === '1';
+  const manual = tillConfigured || paybillConfigured || offlineEnabled;
+  const state: MpesaState = live ? 'active' : manual ? 'manual' : 'awaiting';
+  const label =
+    state === 'active'
+      ? `Active — automated M-Pesa STK push (${mode} mode)`
+      : state === 'manual'
+        ? 'Manual M-Pesa configured — awaiting Paystack secret for automated STK'
+        : 'Awaiting setup — add Till/Paybill below and set the Paystack secret';
+  return { state, label, stkLive: live, mode, tillConfigured, paybillConfigured, offlineEnabled };
+}
+
 /** E.164 for Paystack: 0712… → +254712… */
 export function toE164(kePhone: string): string {
   return '+254' + kePhone.replace(/^0/, '');

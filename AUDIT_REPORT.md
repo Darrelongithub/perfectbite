@@ -39,3 +39,26 @@
 ## Browser/Lighthouse limitation
 
 There is no Chromium/Chrome binary or Lighthouse runner installed in this sandbox (`which chromium chromium-browser google-chrome` returned no executable). Therefore **a real headless-browser console/pageerror sweep, computed horizontal-overflow measurements at 360/390/1366 px, visual contrast verification for all six theme/campaign combinations, and Lighthouse scores were not run**. The repository’s DOM-render and responsive-structure tests pass, but they are not a substitute for layout-engine measurements. No claim of a confirmed zero-overflow or Lighthouse score is made here.
+
+---
+
+## Owner & Staff redesign + owner-editable pricing (29 November 2026)
+
+**Branch:** `arena/bdc2cc9d-perfectbite` (based on `93ce1c5`)
+
+### What changed
+
+- **One sign-in, two roles.** `POST /api/auth/login` (username + password/PIN) issues a staff cookie for `account_role = 'staff'` and the owner cookie for `account_role = 'admin'`. The kitchen role machine and its PIN-roster login were removed from the UI; legacy `/api/staff/login` and `/api/admin/login` remain for compatibility but are not used by the dashboards.
+- **Default administrator `admin` / `0000`.** Seeded by `migrations/0007_owner_staff_accounts.sql` and guaranteed by `ensureDefaultAdmin()` on every sign-in (idempotent; it never overwrites a changed password). Verified on a fresh production-seed D1 with `DEMO_MODE=false`.
+- **Admin console** (`/admin`): overview, order search/filter (active, pending, overdue, completed, cancelled, refunded) with full ticket detail and flexible status updates, menu CRUD + availability, staff/administrator account CRUD, password resets, enable/disable/delete, M-Pesa status + settings, business settings, audit log and backups.
+- **Staff order desk** (`/staff`): incoming/active/pending/overdue/ready/out/completed/cancelled views, full order detail (customer, phone, items, quantities, prices, total, address, instructions, timestamps, status), flexible manual status updates, overdue highlighting from `orders.expected_at`.
+- **RBAC enforced server-side.** Every `/api/admin/*` handler calls `requireOwner()`; every `/api/staff/*` handler calls `requireStaff()`. The audit suite walks the literal admin route table with a staff cookie and an anonymous cookie and requires 401/403 on every route.
+- **Money rules preserved.** `→ Payment confirmed (3)` is only reachable through M-Pesa verification or an owner-recorded receipt. `→ Out for delivery (4)` and `→ Completed (5)` require a paid order with a locked receipt. An unpaid order cannot be completed from the dashboard.
+- **Pricing.** All chargeable values are in D1 and editable at `/admin/pricing`: `products.price`, `areas.fee` (delivery and pickup), coupon `pct`/`amount`/`min_spend`. Checkout and order creation recompute from those rows; placed orders keep `order_items.price` and `orders.fee`. Marketing copy (`src/seo-copy.js`), FAQ JSON-LD and `LocalBusiness.priceRange` are filled from the same rows via `src/pricing.js`, so no price is duplicated as a literal.
+
+### Verification performed
+
+- `npm test`: **171 tests pass** (API 62, SEO 35, rendered UI 19, production readiness 10, audit 45) plus the isolated `DEMO_MODE=false` production smoke audit.
+- Manual production-seed run (`DEMO_MODE=false`): `admin` / `0000` sign-in, new staff account sign-in, order placement, staff board, staff status update, pricing save, public bootstrap price refresh, and staff rejection on `/api/admin/pricing` (401).
+- D1 parameter limit fixed: staff/admin board summaries now chunk `IN (…)` lookups, so a busy day with hundreds of orders no longer returns 500.
+- Known remaining requirement (unchanged, documented in the UI): automated M-Pesa STK push needs `PAYSTACK_SECRET_KEY` as a Cloudflare Pages secret and the webhook URL registered in Paystack. Manual Till/Paybill/account settings persist in D1; the secret is never stored there or returned by an API.

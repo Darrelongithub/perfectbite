@@ -152,115 +152,135 @@ export function ownerToday(data = {}) {
 /* -------------------------------------------------------------------------- */
 export function ownerOrders(data = {}) {
   const rows = data.orders ?? [];
-  const labels = data.statusLabels ?? [
-    'Order received',
-    'Cooking and packing',
-    'Pack ready, pay now',
-    'Payment confirmed',
-    'Out for delivery',
-    'Delivered',
-  ];
   const flt = state.adminFilter;
 
-  return `<section class="panel">
-    <div class="row between" style="margin-bottom:14px">
-      <div>
-        <h2 style="margin:0">Orders (${data.total ?? rows.length})</h2>
-        <p class="muted small">Search by order #, customer, phone, estate, or M-Pesa receipt. Every action writes to the audit log.</p>
-      </div>
-      ${btn('owner-orders-csv', 'Export orders CSV', 'line sm')}
-    </div>
+  const statusCell = (o) =>
+    o.cancelled_at
+      ? '<span class="badge bad">Cancelled</span>'
+      : `<span class="badge ${
+          o.status >= 5 ? 'ok' : o.status >= 3 ? 'info' : o.status === 2 ? 'warn' : 'wait'
+        }">${esc(o.statusLabel ?? o.status)}</span>`;
 
-    <form class="form-inline" data-form="orderfilter" novalidate style="margin-bottom:18px">
-      ${field('of-q', 'Search', {
-        value: flt.ordersQ ?? '',
-        hint: 'PB-1042, name, phone, area, receipt…',
-      })}
-      ${field('of-status', 'Status', {
-        value: flt.ordersStatus ?? '',
-        options: [
-          ['', 'All statuses'],
-          ['open', 'Open (0–4)'],
-          ['0', '0 · Received'],
-          ['1', '1 · Cooking'],
-          ['2', '2 · Ready, unpaid'],
-          ['3', '3 · Paid'],
-          ['4', '4 · Out for delivery'],
-          ['5', '5 · Delivered'],
+  return `<div class="dash-section">
+    <section class="panel">
+      <div class="row between" style="margin-bottom:14px;gap:12px;flex-wrap:wrap">
+        <div>
+          <h2 style="margin:0">Orders (${data.total ?? rows.length})</h2>
+          <p class="muted small">Search by order #, customer, phone, estate or M-Pesa receipt. Every status change is audited.</p>
+        </div>
+        <div class="row">
+          ${btn('owner-orders-csv', 'Export CSV', 'line sm')}
+        </div>
+      </div>
+
+      <div class="filters" role="group" aria-label="Quick filters" style="margin-bottom:14px">
+        ${[
+          ['', 'All'],
+          ['open', 'Active'],
+          ['0', 'Pending'],
+          ['2', 'Ready · unpaid'],
+          ['overdue', 'Overdue'],
+          ['5', 'Completed'],
           ['cancelled', 'Cancelled'],
           ['refunded', 'Refunded'],
-        ],
-      })}
-      ${field('of-sort', 'Sort', {
-        value: flt.ordersSort ?? 'newest',
-        options: [
-          ['newest', 'Newest first'],
-          ['oldest', 'Oldest first'],
-          ['total_desc', 'Highest total'],
-          ['total_asc', 'Lowest total'],
-        ],
-      })}
-      <button class="btn go sm">Filter</button>
-    </form>
+        ]
+          .map(
+            ([value, label]) =>
+              `<button type="button" class="pill ${String(flt.ordersStatus ?? '') === value ? 'is-on' : ''}" data-act="owner-orders-filter" data-arg="${value}">${label}</button>`,
+          )
+          .join('')}
+      </div>
 
-    <div style="overflow-x:auto">
-      <table class="tbl">
-        <thead><tr><th>Order</th><th>Customer</th><th>Area &amp; items</th><th>Status</th><th class="num">Total</th><th>Receipt</th><th>Actions</th></tr></thead>
-        <tbody>
-          ${
-            rows
-              .map((o) => {
-                const cancelled = Boolean(o.cancelled_at);
-                const statusChip = cancelled
-                  ? `<span class="chip">Cancelled</span>`
-                  : chip(labels[o.status] ?? String(o.status), o.status >= 3);
-                const receiptCell = o.receipt
-                  ? `<b>${esc(o.receipt)}</b>${o.refund_amount > 0 ? `<br><span class="err small">Refunded ${ksh(o.refund_amount)}</span>` : ''}`
-                  : o.claimed_receipt
-                    ? `<span class="small" style="color:var(--accent);font-weight:700">Claimed: ${esc(o.claimed_receipt)}</span>`
-                    : '<span class="muted">—</span>';
+      <form class="form-inline" data-form="orderfilter" novalidate style="margin-bottom:18px">
+        ${field('of-q', 'Search', {
+          value: flt.ordersQ ?? '',
+          hint: 'PB-1042, name, phone, area, receipt…',
+        })}
+        ${field('of-status', 'Status', {
+          value: flt.ordersStatus ?? '',
+          options: [
+            ['', 'All statuses'],
+            ['open', 'Active (0–4)'],
+            ['0', 'Pending'],
+            ['1', 'Preparing'],
+            ['2', 'Ready — awaiting payment'],
+            ['3', 'Payment confirmed'],
+            ['4', 'Out for delivery'],
+            ['5', 'Completed'],
+            ['overdue', 'Overdue'],
+            ['cancelled', 'Cancelled'],
+            ['refunded', 'Refunded'],
+          ],
+        })}
+        ${field('of-sort', 'Sort', {
+          value: flt.ordersSort ?? 'newest',
+          options: [
+            ['newest', 'Newest first'],
+            ['oldest', 'Oldest first'],
+            ['total_desc', 'Highest total'],
+            ['total_asc', 'Lowest total'],
+          ],
+        })}
+        <button class="btn go sm">Filter</button>
+      </form>
 
-                const quick = cancelled
-                  ? ''
-                  : o.status === 0
-                    ? btn('owner-advance', 'Start cooking', 'line sm', `${o.id}|1`)
-                    : o.status === 1
-                      ? btn('owner-advance', 'Mark ready', 'line sm', `${o.id}|2`)
-                      : o.status === 2
-                        ? btn('owner-receipt', 'Record M-Pesa', 'go sm', o.id)
-                        : o.status === 3
-                          ? btn('owner-dispatch', 'Hand to rider', 'go sm', o.id)
-                          : o.status === 4
-                            ? btn('owner-advance', 'Mark delivered', 'line sm', `${o.id}|5`)
-                            : '';
+      <div style="overflow-x:auto">
+        <table class="tbl">
+          <thead><tr><th>Order</th><th>Customer</th><th>Area &amp; items</th><th>Status</th><th class="num">Total</th><th>Payment</th><th>Actions</th></tr></thead>
+          <tbody>
+            ${
+              rows
+                .map((o) => {
+                  const receiptCell = o.receipt
+                    ? `<b>${esc(o.receipt)}</b>${o.refund_amount > 0 ? `<br><span class="err small">Refunded ${ksh(o.refund_amount)}</span>` : ''}`
+                    : o.claimed_receipt
+                      ? `<span class="small" style="color:var(--accent);font-weight:700">Claimed: ${esc(o.claimed_receipt)}</span>`
+                      : '<span class="muted">Unpaid</span>';
 
-                return `<tr>
-                  <td><b>${esc(o.id)}</b><br><span class="muted small">${fmtDate(o.created_at)} ${clock(o.created_at)}</span></td>
-                  <td>${esc(o.customer_name)}<br><span class="muted small num">${esc(o.customer_phone)}</span></td>
-                  <td>${esc(o.area)}<br><span class="muted small">${esc(o.itemsSummary ?? o.landmark ?? '')}</span></td>
-                  <td>${statusChip}</td>
-                  <td class="num nowrap">${ksh(o.total)}</td>
-                  <td>${receiptCell}</td>
-                  <td><div class="row">${quick}${btn('owner-order-detail', 'Details', 'line sm', o.id)}</div></td>
-                </tr>`;
-              })
-              .join('') || '<tr><td colspan="7" class="muted">No matching orders.</td></tr>'
-          }
-        </tbody>
-      </table>
-    </div>
-    ${
-      (data.pages ?? 1) > 1
-        ? `<div class="row between" style="margin-top:16px">
-             <span class="muted small">Page ${data.page} of ${data.pages}</span>
-             <div class="row">
-               ${btn('owner-orders-page', 'Previous', 'line sm', String(Math.max(1, (data.page ?? 1) - 1)), (data.page ?? 1) <= 1 ? 'disabled' : '')}
-               ${btn('owner-orders-page', 'Next', 'line sm', String((data.page ?? 1) + 1), (data.page ?? 1) >= (data.pages ?? 1) ? 'disabled' : '')}
-             </div>
-           </div>`
-        : ''
-    }
-  </section>`;
+                  const quick = o.cancelled_at
+                    ? ''
+                    : o.status === 0
+                      ? btn('owner-status', 'Accept', 'line sm', `${o.id}|1`)
+                      : o.status === 1
+                        ? btn('owner-status', 'Mark ready', 'line sm', `${o.id}|2`)
+                        : o.status === 2
+                          ? btn('owner-receipt', 'Record M-Pesa', 'go sm', o.id)
+                          : o.status === 3
+                            ? btn('owner-dispatch', 'Hand to rider', 'go sm', o.id)
+                            : o.status === 4
+                              ? btn('owner-status', 'Complete', 'line sm', `${o.id}|5`)
+                              : '';
+
+                  return `<tr class="${o.overdue ? 'row-overdue' : ''}">
+                    <td><b>${esc(o.id)}</b>${
+                      o.overdue ? '<br><span class="badge bad">Overdue</span>' : ''
+                    }<br><span class="muted small">${fmtDate(o.created_at)} ${clock(o.created_at)}</span></td>
+                    <td>${esc(o.customer_name)}<br><span class="muted small num">${esc(o.customer_phone)}</span></td>
+                    <td>${esc(o.area)}<br><span class="muted small">${esc(o.itemsSummary ?? o.landmark ?? '')}</span></td>
+                    <td>${statusCell(o)}</td>
+                    <td class="num nowrap">${ksh(o.total)}</td>
+                    <td>${receiptCell}</td>
+                    <td><div class="row" style="flex-wrap:wrap;gap:6px">${quick}${btn('owner-order-detail', 'Open', 'line sm', o.id)}</div></td>
+                  </tr>`;
+                })
+                .join('') || '<tr><td colspan="7" class="muted">No matching orders.</td></tr>'
+            }
+          </tbody>
+        </table>
+      </div>
+      ${
+        (data.pages ?? 1) > 1
+          ? `<div class="row between" style="margin-top:16px">
+               <span class="muted small">Page ${data.page} of ${data.pages}</span>
+               <div class="row">
+                 ${btn('owner-orders-page', 'Previous', 'line sm', String(Math.max(1, (data.page ?? 1) - 1)), (data.page ?? 1) <= 1 ? 'disabled' : '')}
+                 ${btn('owner-orders-page', 'Next', 'line sm', String((data.page ?? 1) + 1), (data.page ?? 1) >= (data.pages ?? 1) ? 'disabled' : '')}
+               </div>
+             </div>`
+          : ''
+      }
+    </section>
+  </div>`;
 }
 
 export function ownerOrderDetailDialog(detail) {
@@ -297,6 +317,36 @@ export function ownerOrderDetailDialog(detail) {
       ${raw.refund_amount > 0 ? `<p class="small err">Refunded ${ksh(raw.refund_amount)}${raw.refund_ref ? ` (ref ${esc(raw.refund_ref)})` : ''}: ${esc(raw.refund_reason ?? '')}</p>` : ''}
       ${cancelled ? `<p class="small err">Cancelled: ${esc(raw.cancel_reason || 'No reason recorded')}</p>` : ''}
     </div>
+
+    ${
+      cancelled || raw.status >= 5
+        ? ''
+        : `<form class="panel stack" data-form="ownerstatus" data-id="${esc(raw.id)}" novalidate style="align-items:stretch">
+             <h3 style="font-size:19px">Update status</h3>
+             <div class="form-grid">
+               ${field('ost-status', 'Status', {
+                 value: String(raw.status),
+                 options: [
+                   ['0', 'Pending'],
+                   ['1', 'Accepted / Preparing'],
+                   ['2', 'Ready — awaiting payment'],
+                   ['3', 'Payment confirmed (M-Pesa / receipt only)'],
+                   ['4', 'Out for delivery'],
+                   ['5', 'Completed'],
+                   ['cancelled', 'Cancelled'],
+                 ],
+               })}
+               ${field('ost-rider', 'Rider name (dispatch)', { value: raw.rider_name ?? '' })}
+               ${field('ost-rider-phone', 'Rider phone (dispatch)', {
+                 type: 'tel',
+                 value: raw.rider_phone ?? '',
+                 hint: '07XX XXX XXX',
+               })}
+               ${field('ost-reason', 'Cancel reason', { value: raw.cancel_reason ?? '' })}
+             </div>
+             <button class="btn go sm">Save status</button>
+           </form>`
+    }
 
     <form class="panel stack" data-form="ordernote" data-id="${esc(raw.id)}" novalidate style="align-items:stretch">
       <h3 style="font-size:19px">Support / kitchen note</h3>
@@ -555,54 +605,309 @@ export function ownerDelivery(areasData, couponData) {
 /* -------------------------------------------------------------------------- */
 /* Staff                                                                      */
 /* -------------------------------------------------------------------------- */
-export function ownerTeam(staffData, settingsData) {
-  const staff = staffData?.staff ?? [];
-  const offline = settingsData?.offline === true;
-  return `<div class="grid2">
-    <section class="panel">
-      <h2>Worker logins</h2>
-      <p class="muted small" style="margin-bottom:12px">Kitchen handles full board; Packing prepares &amp; packs (0→2); Dispatch hands to rider &amp; marks delivered (3→5).</p>
-      ${
-        staff
-          .filter((s) => !s.revoked)
-          .map(
-            (s) => `<div class="line-row">
-              <span><b>${esc(s.name)}</b><br><span class="muted small">${esc(s.role)}${
-                s.lastLogin ? ` · last in ${since(s.lastLogin)}` : ''
-              }</span></span>
-              <span class="row">
-                <select aria-label="Role for ${esc(s.name)}" data-staff-role="${esc(s.id)}" style="min-height:38px;border-radius:99px;padding:0 12px;border:1.5px solid var(--line);background:var(--surface)">
-                  ${['Kitchen', 'Packing', 'Dispatch']
-                    .map((r) => `<option value="${r}" ${s.role === r ? 'selected' : ''}>${r}</option>`)
-                    .join('')}
-                </select>
-                ${toggle('owner-staff-pause', s.id, s.active === 1, 'Active', 'Paused', s.name)}
-                ${btn('owner-staff-pin', 'New PIN', 'line sm', s.id)}
-                ${btn('owner-staff-revoke', 'Revoke', 'line sm', s.id)}
-              </span>
-            </div>`,
-          )
-          .join('') || '<p class="muted">No workers yet. Add one.</p>'
-      }
+export function ownerTeam(staffData) {
+  const accounts = staffData?.staff ?? [];
+  const admins = accounts.filter((a) => a.accountRole === 'admin' && !a.revoked);
+  const team = accounts.filter((a) => a.accountRole !== 'admin' && !a.revoked);
 
-      <div class="line-row" style="margin-top:18px">
-        <span><b>Offline M-Pesa receipts</b><br><span class="muted small">Lets kitchen/packing verify an M-Pesa code when Paystack is unreachable.</span></span>
-        ${toggle('owner-offline', '', offline, 'Allowed', 'Off', 'Offline receipts')}
+  const row = (s) => `<div class="line-row account-row">
+      <span class="account-id">
+        <span class="avatar sm ${s.accountRole === 'admin' ? 'owner' : ''}">${esc(
+          (s.name ?? '?').slice(0, 1).toUpperCase(),
+        )}</span>
+        <span>
+          <b>${esc(s.name)}</b>${s.isSelf ? ' <span class="badge info">You</span>' : ''}<br>
+          <span class="muted small">@${esc(s.username ?? s.id)} · ${
+            s.role ?? (s.accountRole === 'admin' ? 'Admin' : 'Staff')
+          }${s.lastLogin ? ` · last in ${since(s.lastLogin)}` : ' · never signed in'}</span>
+        </span>
+      </span>
+      <span class="row" style="flex-wrap:wrap;gap:8px">
+        ${s.active === 1 ? '<span class="badge ok">Enabled</span>' : '<span class="badge bad">Disabled</span>'}
+        ${btn('owner-staff-edit', 'Edit', 'line sm', s.id)}
+        ${btn('owner-staff-pin', 'Reset password', 'line sm', s.id)}
+        ${
+          s.isSelf
+            ? ''
+            : `${btn('owner-staff-pause', s.active === 1 ? 'Disable' : 'Enable', 'line sm', s.id)}
+               ${btn('owner-staff-revoke', 'Delete', 'line sm', s.id)}`
+        }
+      </span>
+    </div>`;
+
+  return `<div class="dash-section">
+    <section class="panel">
+      <div class="row between" style="margin-bottom:6px">
+        <h2 style="margin:0">Administrators</h2>
+        <span class="badge ok">${admins.length} with full access</span>
       </div>
-      ${offline ? '<p class="err small">Offline receipts are ON. Every code is checked for uniqueness and logged in the audit trail.</p>' : ''}
+      <p class="muted small">Full access: orders, menu &amp; pricing, staff accounts, M-Pesa and business settings.</p>
+      ${admins.map(row).join('') || '<p class="muted">No administrator accounts.</p>'}
+    </section>
+
+    <section class="panel">
+      <div class="row between" style="margin-bottom:6px">
+        <h2 style="margin:0">Staff accounts</h2>
+        <span class="badge">${team.length} order desk</span>
+      </div>
+      <p class="muted small">Order desk access only: view orders, open full details, update statuses. No menu, no staff management, no M-Pesa credentials — enforced by the API.</p>
+      ${team.map(row).join('') || '<p class="muted">No staff accounts yet. Create one on the right.</p>'}
     </section>
 
     <form class="panel stack" data-form="newstaff" novalidate style="align-items:stretch">
-      <h2>Add a worker</h2>
-      ${field('ns-name', 'Name')}
-      ${field('ns-role', 'Role', { options: ['Kitchen', 'Packing', 'Dispatch'] })}
-      ${field('ns-pin', '4-digit PIN', { type: 'password', attrs: 'inputmode="numeric" maxlength="4" autocomplete="off"' })}
-      <button class="btn go sm">Create login</button>
-      <p class="muted small">Stored only as a salted SHA-256 hash. Rotating or revoking a login invalidates active sessions immediately.</p>
+      <h2>Create an account</h2>
+      ${field('ns-name', 'Full name')}
+      ${field('ns-username', 'Username', {
+        hint: '3–32 letters, numbers, dots, dashes or underscores',
+        attrs: 'autocapitalize="none" spellcheck="false" maxlength="32"',
+      })}
+      ${field('ns-password', 'Password or PIN', {
+        type: 'password',
+        hint: 'At least 4 characters',
+        attrs: 'autocomplete="new-password" maxlength="32"',
+      })}
+      ${field('ns-role', 'Account type', {
+        options: [
+          ['staff', 'Staff — order desk'],
+          ['admin', 'Administrator — full access'],
+        ],
+      })}
+      <button class="btn go sm">Create account</button>
+      <p class="muted small">Stored only as a salted SHA-256 hash. Disabling, resetting or deleting an account ends its open sessions immediately.</p>
     </form>
   </div>`;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Pricing — every monetary value in one place                                */
+/* -------------------------------------------------------------------------- */
+export function ownerPricing(data = {}) {
+  const products = data.products ?? [];
+  const areas = data.areas ?? [];
+  const coupons = data.coupons ?? [];
+  const tokens = data.tokens ?? {};
+  const rider = areas.filter((a) => a.kind !== 'pickup');
+  const pickup = areas.filter((a) => a.kind === 'pickup');
+
+  const feeRow = (a) => `<div class="price-row">
+      <span>
+        <b>${esc(a.name)}</b>
+        <small class="muted">${a.kind === 'pickup' ? 'Pickup point' : 'Delivery estate'}</small>
+      </span>
+      <span class="price-input">
+        <span class="muted small">KSh</span>
+        <input type="number" inputmode="numeric" min="0" step="1" data-bind="fee-${a.id}" value="${Number(a.fee)}" aria-label="${esc(a.name)} delivery fee">
+      </span>
+    </div>`;
+
+  return `<div class="dash-section">
+    <section class="panel">
+      <div class="row between" style="flex-wrap:wrap;gap:10px;margin-bottom:6px">
+        <div>
+          <h2 style="margin:0">Pricing</h2>
+          <p class="muted small">One save updates the menu, the delivery fee, checkout and every new order. Orders already placed keep the prices and fee recorded when they were placed.</p>
+        </div>
+        <span class="badge ok">Live source · ${esc(data.source ?? 'D1')}</span>
+      </div>
+      <div class="kv-grid">
+        <div><span>Menu range</span><b>${tokens.priceFrom ? `${esc(tokens.priceFrom)}${tokens.priceTo && tokens.priceTo !== tokens.priceFrom ? ` – ${esc(tokens.priceTo)}` : ''}` : '—'}</b></div>
+        <div><span>Delivery from</span><b>${esc(tokens.deliveryFrom ?? '—')}</b></div>
+        <div><span>Delivery up to</span><b>${esc(tokens.deliveryTo || '—')}</b></div>
+        <div><span>Pickup</span><b>${esc(tokens.pickupFee || '—')}</b></div>
+      </div>
+    </section>
+
+    <form data-form="pricing" novalidate class="dash-section">
+      <section class="panel">
+        <div class="row between" style="margin-bottom:6px">
+          <h2 style="margin:0">Menu prices</h2>
+          <a class="link small" href="/admin/menu">Descriptions, photos &amp; availability →</a>
+        </div>
+        <p class="muted small">The same <code>products.price</code> the server charges at checkout. Changing a price here updates the storefront immediately.</p>
+        ${products
+          .map(
+            (p) => `<div class="price-row">
+              <span>
+                <b>${esc(p.name)}</b>
+                <small class="muted">${esc(p.short)} · ${p.stock === 1 ? 'In stock' : 'Sold out'}${p.meat ? ` · ${esc(p.meat)}` : ''}</small>
+              </span>
+              <span class="price-input">
+                <span class="muted small">KSh</span>
+                <input type="number" inputmode="numeric" min="1" step="1" data-bind="price-${esc(p.id)}" value="${Number(p.price)}" aria-label="${esc(p.name)} price">
+              </span>
+            </div>`,
+          )
+          .join('') || '<p class="muted">No products yet.</p>'}
+      </section>
+
+      <section class="panel">
+        <div class="row between" style="margin-bottom:6px">
+          <h2 style="margin:0">Delivery &amp; pickup fees</h2>
+          <a class="link small" href="/admin/delivery">Add or remove zones →</a>
+        </div>
+        <p class="muted small">Each estate's fee is charged at checkout exactly as entered. Pickup points are marked separately and never charged as delivery.</p>
+        ${rider.map(feeRow).join('') || '<p class="muted">No delivery zones.</p>'}
+        ${pickup.length ? `<h3 class="price-sub">Pickup</h3>${pickup.map(feeRow).join('')}` : ''}
+      </section>
+
+      ${
+        coupons.length
+          ? `<section class="panel">
+              <div class="row between" style="margin-bottom:6px">
+                <h2 style="margin:0">Discounts</h2>
+                <a class="link small" href="/admin/delivery">Create or delete codes →</a>
+              </div>
+              <p class="muted small">Percentage or fixed-KSh discounts, with their minimum spend. These are the values the server applies to a cart.</p>
+              ${coupons
+                .map(
+                  (c) => `<div class="price-row">
+                    <span>
+                      <b>${esc(c.code)}</b>
+                      <small class="muted">${c.active === 1 ? 'Active' : 'Paused'} · min spend control below${c.maxUses ? ` · ${c.uses ?? 0}/${c.maxUses} uses` : ''}</small>
+                    </span>
+                    <span class="coupon-inputs">
+                      <select data-bind="ck-${c.id}" aria-label="${esc(c.code)} discount type">
+                        <option value="pct" ${c.kind === 'pct' ? 'selected' : ''}>% off</option>
+                        <option value="fixed" ${c.kind === 'fixed' ? 'selected' : ''}>KSh off</option>
+                      </select>
+                      <input type="number" min="1" step="1" data-bind="cv-${c.id}" value="${Number(c.kind === 'pct' ? c.pct : c.amount)}" aria-label="${esc(c.code)} discount value">
+                      <span class="muted small">min</span>
+                      <input type="number" min="0" step="1" data-bind="cm-${c.id}" value="${Number(c.minSpend ?? 0)}" aria-label="${esc(c.code)} minimum spend">
+                    </span>
+                  </div>`,
+                )
+                .join('')}
+            </section>`
+          : ''
+      }
+
+      <div class="pricing-save">
+        <div>
+          <b>Save all pricing</b>
+          <p class="muted small">Validated on the server, written in one transaction and logged in the audit trail.</p>
+        </div>
+        <button class="btn go">Save pricing</button>
+      </div>
+    </form>
+  </div>`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* M-Pesa                                                                     */
+/* -------------------------------------------------------------------------- */
+export function ownerMpesa(data = {}) {
+  const st = data.status ?? {};
+  const paystack = data.paystack ?? {};
+  const stateCls = st.state === 'active' ? 'ok' : st.state === 'manual' ? 'warn' : 'bad';
+  const stateLabel =
+    st.state === 'active' ? 'M-Pesa active' : st.state === 'manual' ? 'Manual M-Pesa' : 'Awaiting setup';
+
+  return `<div class="dash-section">
+    <section class="panel">
+      <div class="row between">
+        <div>
+          <h2 style="margin:0">M-Pesa status</h2>
+          <p class="muted small">${esc(st.label ?? '')}</p>
+        </div>
+        <span class="badge ${stateCls}">${stateLabel}</span>
+      </div>
+      <div class="kv-grid">
+        <div><span>Automated STK push</span><b>${st.stkLive ? `On · ${esc(st.mode)} mode` : 'Not configured'}</b></div>
+        <div><span>Till</span><b>${data.till ? esc(data.till) : '—'}</b></div>
+        <div><span>Paybill</span><b>${data.paybill ? esc(data.paybill) : '—'}</b></div>
+        <div><span>Account</span><b>${data.account ? esc(data.account) : '—'}</b></div>
+        <div><span>Manual receipts</span><b>${data.offline ? 'Allowed' : 'Off'}</b></div>
+        <div><span>Public key</span><b>${paystack.publicKeyConfigured ? 'Saved' : '—'}</b></div>
+      </div>
+      <p class="note-block">${esc(data.nextStep ?? '')}</p>
+      <div class="row">
+        <button type="button" class="btn line sm" data-act="owner-mpesa-test">Run connection check</button>
+      </div>
+    </section>
+
+    <form class="panel stack" data-form="mpesa" novalidate style="align-items:stretch">
+      <h2>M-Pesa payment settings</h2>
+      <div class="form-grid">
+        ${field('k-till', 'Till number (Buy Goods)', {
+          value: data.till ?? '',
+          hint: 'e.g. 5432100',
+          attrs: 'inputmode="numeric" maxlength="20"',
+        })}
+        ${field('k-paybill', 'Paybill number', {
+          value: data.paybill ?? '',
+          hint: 'e.g. 247247',
+          attrs: 'inputmode="numeric" maxlength="20"',
+        })}
+        ${field('k-account', 'Paybill account / reference', {
+          value: data.account ?? '',
+          hint: 'e.g. your shop number',
+          attrs: 'maxlength="40"',
+        })}
+        ${field('k-pk', 'Paystack public key (optional)', {
+          value: data.publicKey ?? '',
+          hint: 'pk_live_… or pk_test_…',
+          attrs: 'autocapitalize="none" spellcheck="false" maxlength="120"',
+        })}
+        ${field('k-instructions', 'Payment instructions shown to customers', {
+          value: data.instructions ?? '',
+          area: true,
+          cls: 'full',
+          hint: 'e.g. Pay to Till 5432100 and send the code on WhatsApp',
+          attrs: 'maxlength="400"',
+        })}
+      </div>
+      <label class="check"><input type="checkbox" data-bind="k-offline" ${data.offline ? 'checked' : ''} data-check="offline"> Allow staff to record verified M-Pesa receipts</label>
+      <div class="row">
+        <button class="btn go sm">Save M-Pesa settings</button>
+        <span class="muted small">Till, Paybill and instructions are stored in D1. They are never exposed to staff or customers.</span>
+      </div>
+    </form>
+
+    <section class="panel">
+      <h2>Automated STK push</h2>
+      <p class="small">
+        Customers can pay straight from the order tracker. That needs the
+        <b>Paystack secret key</b>, which is a deployment secret — it is never
+        stored in the database and never leaves the server.
+      </p>
+      <ol class="steps">
+        <li>Cloudflare Pages → your project → <b>Settings → Environment variables</b>: add <code>PAYSTACK_SECRET_KEY</code> (production + preview), or add it to <code>.dev.vars</code> locally.</li>
+        <li>Paystack dashboard → <b>Settings → API Keys &amp; Webhooks</b>: set the webhook URL to <code>${esc(paystack.webhookUrl ?? '/api/webhooks/paystack')}</code>.</li>
+        <li>Redeploy. This page will flip to <b>M-Pesa active</b> automatically.</li>
+      </ol>
+      <p class="muted small">Secret detected on this deployment: <b>${paystack.secretInEnv ? 'yes' : 'no'}</b>. Webhook URL: <code>${esc(paystack.webhookUrl ?? '')}</code>.</p>
+    </section>
+  </div>`;
+}
+
+export function ownerStaffDialog(account) {
+  const isAdmin = account.accountRole === 'admin';
+  return `<div class="order-detail">
+    <header class="order-detail-head">
+      <div><h2>Edit ${esc(account.name)}</h2><p class="muted small">@${esc(account.username ?? account.id)}</p></div>
+      <button class="icon" data-act="close" aria-label="Close">${icon('close')}</button>
+    </header>
+    <form class="stack" data-form="staffedit" data-id="${esc(account.id)}" novalidate style="align-items:stretch">
+      ${field('se-name', 'Full name', { value: account.name })}
+      ${field('se-username', 'Username', {
+        value: account.username ?? account.id,
+        attrs: 'autocapitalize="none" spellcheck="false" maxlength="32"',
+      })}
+      ${field('se-role', 'Account type', {
+        value: isAdmin ? 'admin' : 'staff',
+        options: [
+          ['staff', 'Staff — order desk'],
+          ['admin', 'Administrator — full access'],
+        ],
+      })}
+      <p class="muted small">Passwords are never shown. Use “Reset password” to issue a new one.</p>
+      <div class="row">
+        <button class="btn go sm">Save account</button>
+        ${btn('close', 'Cancel', 'line sm')}
+      </div>
+    </form>
+  </div>`;
+}
 /* -------------------------------------------------------------------------- */
 /* Campaign                                                                   */
 /* -------------------------------------------------------------------------- */
@@ -894,7 +1199,7 @@ export function ownerSettings(settings = {}, data = {}) {
 
   return `<div class="grid2">
     <form class="panel stack" data-form="contact" novalidate style="align-items:stretch">
-      <h2>Storefront contact &amp; M-Pesa fallback</h2>
+      <h2>Storefront contact</h2>
       <div class="form-grid">
         ${field('k-whatsapp', 'WhatsApp number', {
           type: 'tel',
@@ -908,53 +1213,51 @@ export function ownerSettings(settings = {}, data = {}) {
           hint: '07XX XXX XXX',
           attrs: 'inputmode="tel"',
         })}
-        ${field('k-till', 'Manual M-Pesa Buy Goods Till (optional)', {
-          value: settings.mpesaTill ?? '',
-          hint: 'Shown as fallback if STK push is unavailable',
-        })}
-        ${field('k-paybill', 'Manual M-Pesa Paybill (optional)', {
-          value: settings.mpesaPaybill ?? '',
-          hint: 'e.g. 247247',
-        })}
-        ${field('k-account', 'Paybill Account format (optional)', {
-          cls: 'full',
-          value: settings.mpesaAccount ?? '',
-          hint: 'Leave blank to use the Order # (e.g. PB-1042)',
-        })}
       </div>
       ${field('k-delivery-note', 'Footer delivery note', {
         value: settings.deliveryNote ?? state.boot?.settings?.deliveryNote ?? '',
         attrs: 'maxlength="180"',
       })}
-      <button class="btn go sm">Save contact &amp; payment details</button>
+      <button class="btn go sm">Save contact details</button>
+      <p class="muted small">M-Pesa Till, Paybill and payment instructions now live in the
+        <a class="link" href="/admin/mpesa">M-Pesa</a> section.</p>
+    </form>
+
+    <form class="panel stack" data-form="deliverytimes" novalidate style="align-items:stretch">
+      <h2>Order timing &amp; overdue</h2>
+      <p class="muted small">Every new order gets an expected time from these minutes. Orders past it are highlighted as overdue on the staff and admin dashboards.</p>
+      <div class="form-grid">
+        ${field('k-expected', 'Expected turnaround (minutes)', {
+          type: 'number',
+          value: settings.expectedMinutes ?? 90,
+          attrs: 'min="15" max="1440" step="5"',
+        })}
+        ${field('k-overdue', 'Overdue alert after (minutes)', {
+          type: 'number',
+          value: settings.overdueMinutes ?? 60,
+          attrs: 'min="15" max="1440" step="5"',
+        })}
+      </div>
+      <button class="btn go sm">Save timing</button>
     </form>
 
     <div class="stack" style="align-items:stretch">
-      <form class="panel stack" data-form="ownerpin" novalidate style="align-items:stretch">
-        <h2>Owner PIN security</h2>
-        <p class="muted small">Credential source: <b>${esc(setup.ownerPinSource ?? 'configured')}</b>. Rotating the PIN invalidates all active owner sessions immediately.</p>
-        ${field('op-current', 'Current PIN', { type: 'password', attrs: 'maxlength="32" autocomplete="current-password"' })}
-        <div class="form-grid">
-          ${field('op-new', 'New PIN (4–32 chars)', { type: 'password', attrs: 'maxlength="32" autocomplete="new-password"' })}
-          ${field('op-new2', 'Confirm new PIN', { type: 'password', attrs: 'maxlength="32" autocomplete="new-password"' })}
+      <section class="panel stack" style="align-items:stretch">
+        <h2>Administrator security</h2>
+        <p class="muted small">You are signed in as <b>${esc(state.ownerName ?? 'Administrator')}</b>. Change your own password from
+          <a class="link" href="/admin/team">Staff accounts → Reset password</a>. Disabling an account or resetting its password ends its sessions immediately.</p>
+        <p class="muted small err">If you have not changed the default <code>admin</code> / <code>0000</code> password yet, reset it now — the default is published in the README.</p>
+        <div class="row">
+          <span class="badge ${setup.sessionSecretConfigured ? 'ok' : 'bad'}">Session secret ${setup.sessionSecretConfigured ? 'set' : 'missing'}</span>
+          <span class="badge">Env: ${esc(setup.environment ?? 'production')}</span>
+          <span class="badge ${live ? 'ok' : 'warn'}">${live ? `Paystack ${esc(setup.paystackMode ?? 'live')}` : 'Paystack not configured'}</span>
         </div>
-        <button class="btn line sm">Rotate owner PIN</button>
-      </form>
+      </section>
 
       <section class="panel stack" style="align-items:stretch">
         <h2>Operational readiness &amp; backups</h2>
-        <div class="row">
-          <span class="chip ${live ? 'ok' : ''}">${live ? `Paystack M-Pesa (${esc(setup.paystackMode ?? 'live')})` : 'Paystack STK not configured'}</span>
-          <span class="chip ${setup.sessionSecretConfigured ? 'ok' : ''}">Session secret ${setup.sessionSecretConfigured ? 'set' : 'missing'}</span>
-          <span class="chip ok">Env: ${esc(setup.environment ?? 'production')}</span>
-        </div>
-        ${
-          setup.webhookUrl
-            ? `<p class="small">Paystack Webhook URL:<br><code>${esc(setup.webhookUrl)}</code></p>`
-            : ''
-        }
-        <p class="muted small">Download a sanitized JSON snapshot of products, areas, coupons, settings, orders, reviews, leads, and audit history (secrets and PIN hashes are never exported).</p>
-        <div class="row">
+        <p class="muted small">Download a sanitized JSON snapshot of products, areas, coupons, settings, orders, reviews, leads and audit history (secrets and password hashes are never exported).</p>
+        <div class="row" style="flex-wrap:wrap">
           ${btn('owner-backup-json', 'Download D1 backup (JSON)', 'line sm')}
           ${btn('owner-orders-csv', 'Export orders CSV', 'line sm')}
           ${btn('owner-leads-csv', 'Export leads CSV', 'line sm')}

@@ -26,14 +26,19 @@ export interface Env {
   INDEXNOW_KEY?: string;
 }
 
-export type Role = 'Kitchen' | 'Packing' | 'Dispatch';
+export type Role = 'Kitchen' | 'Packing' | 'Dispatch' | 'Staff' | 'Admin';
+
+/** Owner vs regular staff — the only permission split the UI enforces. */
+export type AccountRole = 'admin' | 'staff';
 
 export interface SessionPayload {
   k: 'staff' | 'owner';
-  /** staff row id, or 'owner' */
+  /** staff row id, or 'owner' for the legacy owner_credentials session */
   id: string;
   name?: string;
   role?: Role;
+  username?: string;
+  accountRole?: AccountRole;
   /**
    * Fingerprint of the credential + session_epoch the session was issued against.
    * Rotating PINs, pausing, or revoking immediately invalidates existing cookies.
@@ -140,6 +145,8 @@ export interface OrderRow {
   ready_at: number | null;
   dispatched_at: number | null;
   delivered_at: number | null;
+  /** Expected completion time (ms). Set at checkout; NULL = derive from created_at. */
+  expected_at?: number | null;
   cancelled_at?: number | null;
   cancel_reason?: string;
   refunded_at?: number | null;
@@ -147,6 +154,22 @@ export interface OrderRow {
   refund_ref?: string;
   refund_reason?: string;
   support_note?: string;
+}
+
+/** One row of the unified `staff` table (owner + staff accounts, migration 0007). */
+export interface AccountRow {
+  id: string;
+  name: string;
+  role: Role;
+  username: string | null;
+  account_role: AccountRole;
+  pin_hash: string;
+  pin_salt: string;
+  active: number;
+  revoked: number;
+  last_login: number | null;
+  created_at: number;
+  session_epoch: number;
 }
 
 export interface OrderItemRow {

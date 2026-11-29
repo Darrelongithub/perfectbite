@@ -32,6 +32,7 @@ import {
   type LandingKey,
   type LandingPage
 } from '../../src/seo-copy.js';
+import { pricingTokens, resolveFaq, resolveLanding } from '../../src/pricing.js';
 
 /* -------------------------------------------------------------------------- */
 /* Site constants                                                             */
@@ -133,7 +134,17 @@ export const summariseFor = (reviews: PublicReview[], productId: string): Rating
 export const jsonLdScript = (data: unknown): string =>
   `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`;
 
-export function localBusinessLd(env: Env, base: string, opts: { whatsapp?: string; areas?: string[]; ratings?: RatingSummary } = {}) {
+export function localBusinessLd(
+  env: Env,
+  base: string,
+  opts: {
+    whatsapp?: string;
+    areas?: string[];
+    ratings?: RatingSummary;
+    /** Derived from the live menu, never a hardcoded range. */
+    priceRange?: string;
+  } = {},
+) {
   const sameAs = [BRAND.tiktok, BRAND.instagram].filter(Boolean);
   return {
     '@context': 'https://schema.org',
@@ -146,7 +157,7 @@ export function localBusinessLd(env: Env, base: string, opts: { whatsapp?: strin
     image: absolute(base, '/img/classic.jpg'),
     logo: absolute(base, '/img/logo.png'),
     telephone: opts.whatsapp || undefined,
-    priceRange: 'KES 1,100 – 3,000',
+    priceRange: opts.priceRange || `KES ${BRAND.currency}`, 
     currenciesAccepted: 'KES',
     paymentAccepted: 'M-Pesa',
     servesCuisine: 'Kenyan, Nyama Choma, Sausages',
@@ -311,6 +322,9 @@ export interface RenderContext {
   faq: readonly (readonly [string, string])[];
   whatsapp?: string;
   videos: Record<string, string>;
+  /** Prices resolved from D1, for copy tokens and structured data. */
+  pricing: Record<string, string>;
+  priceRange: string;
 }
 
 export async function buildContext(env: Env, base: string, faq = DEFAULT_FAQ): Promise<RenderContext> {
@@ -324,6 +338,11 @@ export async function buildContext(env: Env, base: string, faq = DEFAULT_FAQ): P
 
   const campaign: Campaign = isCampaign(settings.campaign) ? settings.campaign : 'standard';
   const preset = CAMPAIGNS[campaign];
+  const pricing = pricingTokens(products, areaRows);
+  const livePrices = products.map(p => p.price).filter(n => Number.isFinite(n) && n > 0);
+  const priceRange = livePrices.length
+    ? `KES ${Math.min(...livePrices).toLocaleString('en-KE')} – ${Math.max(...livePrices).toLocaleString('en-KE')}`
+    : `KES`;
 
   return {
     env,
@@ -337,13 +356,15 @@ export async function buildContext(env: Env, base: string, faq = DEFAULT_FAQ): P
     reviews,
     ratings: summarise(reviews),
     meats,
-    faq,
+    faq: resolveFaq(faq, pricing),
     whatsapp: settings.whatsapp || undefined,
     videos: {
       grill: settings['videos.grill'] ?? '',
       pan: settings['videos.pan'] ?? '',
       bake: settings['videos.bake'] ?? ''
-    }
+    },
+    pricing,
+    priceRange
   };
 }
 
@@ -706,7 +727,7 @@ function closingSection(ctx: RenderContext) {
  * then the ask.
  */
 export async function renderLanding(ctx: RenderContext, meta: MetaWithLanding): Promise<string> {
-  const landing = meta.landing;
+  const landing = resolveLanding(meta.landing, ctx.pricing);
   return [
     heroSection(ctx, meta),
     confirmedSignup(meta),
@@ -719,7 +740,7 @@ export async function renderLanding(ctx: RenderContext, meta: MetaWithLanding): 
           <p class="lede">${esc(landing.intro)}</p>
           ${landing.sections
             .map(
-              sec => `<article class="deep">
+              (sec: { h2: string; body: string }) => `<article class="deep">
             <h2 id="deep-h">${esc(sec.h2)}</h2>
             <p>${esc(sec.body)}</p>
           </article>`

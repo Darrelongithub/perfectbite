@@ -122,7 +122,8 @@ export async function renderPublicPage(
     localBusinessLd(env, base, {
       whatsapp: ctx.whatsapp,
       areas: ctx.areas.filter(a => a.kind === 'rider').map(a => a.name),
-      ratings: ctx.ratings
+      ratings: ctx.ratings,
+      priceRange: ctx.priceRange
     }),
     ...productLd(base, ctx.products, ctx.reviews),
     faqLd(ctx.faq)
@@ -139,7 +140,7 @@ export async function renderPublicPage(
   } else if (resolved.path === '/order') {
     meta = staticMeta('/order', base) as MetaWithCtx;
     meta.jsonLd = [
-      localBusinessLd(env, base, { whatsapp: ctx.whatsapp, areas: ctx.areas.map(a => a.name) }),
+      localBusinessLd(env, base, { whatsapp: ctx.whatsapp, areas: ctx.areas.map(a => a.name), priceRange: ctx.priceRange }),
       ...productLd(base, ctx.products, ctx.reviews),
       /*
        * /order prints the first four buyer questions under the grid, so it
@@ -195,7 +196,7 @@ export async function renderProductPage(
     ogImage: product.img,
     canonical: `${base}/product/${product.id}`,
     jsonLd: [
-      localBusinessLd(env, base, { whatsapp: ctx.whatsapp, ratings: ctx.ratings }),
+      localBusinessLd(env, base, { whatsapp: ctx.whatsapp, ratings: ctx.ratings, priceRange: ctx.priceRange }),
       ...productLd(base, [product], ctx.reviews),
       faqLd(ctx.faq)
     ],
@@ -369,7 +370,7 @@ export async function renderMissing(
     h1: 'We could not find that page',
     canonical: `${base}/`,
     noindex: true,
-    jsonLd: [localBusinessLd(env, base, { whatsapp: ctx.whatsapp })],
+    jsonLd: [localBusinessLd(env, base, { whatsapp: ctx.whatsapp, priceRange: ctx.priceRange })],
     ctx
   };
   const body = `<div class="wrap page">

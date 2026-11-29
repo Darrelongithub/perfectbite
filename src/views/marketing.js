@@ -6,12 +6,16 @@
  * stay in parity.
  */
 import { COMPARISON, DEFAULT_FAQ } from '../seo-copy.js';
+import { pricingTokens, resolveFaq, resolveLanding } from '../pricing.js';
 import { state, bag, ksh } from '../store.js';
 import { esc, icon, btn, field, qtyBox, productImage } from '../ui.js';
 import { embedUrl, shareUrl } from '../track-analytics.js';
 import { chooser } from './home.js';
 
-const FAQ = DEFAULT_FAQ;
+/** Live prices from /api/bootstrap, so the copy never advertises stale fees. */
+const copyTokens = () =>
+  pricingTokens(state.boot?.products ?? [], state.boot?.areas ?? []);
+const FAQ = () => resolveFaq(DEFAULT_FAQ, copyTokens());
 
 const addButton = (p, label = 'Add to bag', cls = 'go', act = 'add') =>
   p.available
@@ -114,7 +118,7 @@ export function cookingGuide() {
 }
 
 export const faqList = () =>
-  `<div class="faq">${FAQ.map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('')}</div>`;
+  `<div class="faq">${FAQ().map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('')}</div>`;
 
 export function closingCta() {
   const riderAreas = (state.boot?.areas ?? []).filter((a) => a.kind === 'rider');
@@ -221,8 +225,9 @@ function flavourShowcase(list) {
 </section>`;
 }
 
-function deepSections(landing) {
-  if (!landing) return '';
+function deepSections(source) {
+  if (!source) return '';
+  const landing = resolveLanding(source, copyTokens());
   return `<section class="section wrap" aria-labelledby="deep-h">
   <p class="lede">${esc(landing.intro)}</p>
   ${landing.sections

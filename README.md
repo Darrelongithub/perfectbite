@@ -25,11 +25,20 @@ run end-to-end from a phone.
   triggers M-Pesa STK Push, handles Paystack OTP challenges, verifies payment
   directly if a webhook lags, and lets a buyer submit a manual M-Pesa receipt
   claim for owner verification if STK Push times out.
-- **Kitchen live board (`/staff`) & Owner console (`/admin`).** Role-scoped
-  salted-PIN sessions (`HttpOnly`, `SameSite=Strict`), session epoch revocation,
-  first-boot owner PIN setup and live PIN rotation in D1, order search/filter,
-  cancellations (with coupon slot rollback), full/partial refunds, lossless
-  menu editing, CSV exports, and operational JSON/SQL backups.
+- **Owner & Staff accounts (`/admin`, `/staff`).** One username + password/PIN
+  sign-in for both roles. The default administrator is `admin` / `0000` and is
+  seeded by migration `0007` (and re-created on login if missing). Admins get
+  the full console; staff get an order desk with full ticket detail and manual
+  status updates. Permissions are enforced in every API handler, not by hiding
+  buttons. Accounts can be created, renamed, reset, disabled and deleted;
+  sessions end instantly (`HttpOnly`, `SameSite=Strict`, session epoch).
+- **Owner-editable pricing.** Every chargeable number — `products.price`,
+  `areas.fee` (delivery + pickup) and coupon `pct`/`amount`/`min_spend` — is
+  edited in **`/admin/pricing`** and stored in D1. Checkout and order creation
+  recompute from those rows, while each placed order keeps the prices and fee
+  recorded at the time it was placed. Marketing copy and JSON-LD are generated
+  from the same rows, so the FAQ, landing pages and structured data cannot
+  advertise a stale price.
 - **Strict Demo vs Production isolation.** Separate `[env.demo]` (pitch mode,
   `DEMO_MODE=true`, `0002_demo_seed.sql`) and `[env.production]` (`DEMO_MODE=false`,
   clean `0002_prod_seed.sql`), guarded by `tools/preflight.mjs`.
@@ -65,8 +74,9 @@ npm run preview
 | `/order` | Fast repeat-buyer menu with per-pack quantity controls |
 | `/checkout` | Checkout across 25 Nairobi zones + Pickup Mtaani + coupons |
 | `/track/PB-1042?t=demo-token-1042` | Live order tracker (when seeded with `npm run db:demo`) |
-| `/staff` | Kitchen / Packing / Dispatch board (`1111` / `2222` / `3333` in demo seed) |
-| `/admin` | Owner console (`2540` in demo mode; first-boot setup or `OWNER_PIN_HASH` in production) |
+| `/staff` | Staff order desk — sign in with any staff account (`cook` / `1111`, `packer` / `2222`, `dispatch` / `3333` in the demo seed) |
+| `/admin` | Admin console — sign in with an administrator account (`admin` / `0000` by default; change it immediately in production) |
+| `/admin/pricing` | Central pricing: menu prices, delivery & pickup fees, and discount values |
 
 Run the full verification suite (build, TypeScript check, 5 live server suites
 plus isolated `ENVIRONMENT=production` smoke audit):
@@ -125,4 +135,7 @@ tests/                      api, seo, ui-render, production-readiness, audit
 | Demo endpoints (`/api/demo/reset`, `/api/orders/:id/approve`) return `404` outside demo mode | `tools/test-production.mjs` |
 | `2 → 4` dispatch is blocked until verified payment (`2 → 3`); claimed receipts require owner check | `tests/api.test.mjs`, `tests/production-readiness.test.mjs` |
 | Unpaid cancellation restores coupon usage; refunds adjust net revenue | `tests/production-readiness.test.mjs` |
-| Owner & staff PIN rotation immediately invalidates existing session cookies | `tests/audit.test.mjs`, `tools/test-production.mjs` |
+| Owner & staff password reset, disable or delete immediately invalidates existing session cookies | `tests/audit.test.mjs`, `tests/api.test.mjs` |
+| Staff cannot reach any `/api/admin/*` endpoint (pricing, staff, M-Pesa, settings) | `tests/api.test.mjs`, `tests/audit.test.mjs` |
+| A pricing save updates bootstrap/checkout/new orders, while old orders keep their recorded prices and fee | `tests/api.test.mjs` |
+| FAQ and landing-page pricing copy plus `priceRange` JSON-LD follow the live D1 rows | `tests/api.test.mjs`, `tests/seo.test.mjs` |

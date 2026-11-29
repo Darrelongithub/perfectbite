@@ -22,17 +22,25 @@ import {
   advanceOrder,
   audit,
   cancelOrder,
+  getOverdueSettings,
   loadOrder,
   markPaid,
   nextAction,
+  overdueInfo,
+  parseStaffStatus,
   recordOrderRefund,
+  setOrderStatus,
+  STAFF_STATUS_KEYS,
+  STAFF_STATUS_LABELS,
   ticketOrder,
   STATUS_LABELS,
 } from '../orders';
 import { enforce, clear, hit, LIMITS } from '../ratelimit';
 import {
+  accountPasswordProblem,
   clearCookie,
   cookieOptions,
+  ensureDefaultAdmin,
   getOwnerCredentialState,
   hasSessionSecret,
   isDemo,
@@ -45,6 +53,7 @@ import {
   rotateOwnerPin,
   sessionCookie,
   setupOwnerPin,
+  usernameProblem,
   verifyOwnerPin,
 } from '../crypto';
 import {
@@ -56,9 +65,10 @@ import {
   getSettings,
 } from '../catalog';
 import { isCampaign, CAMPAIGNS } from '../bootstrap';
-import { initiatePaystackRefund, paystackMode, stkLive } from '../paystack';
+import { initiatePaystackRefund, mpesaStatus, paystackMode, stkLive } from '../paystack';
 import { landingsAsPaths, pingIndexNow } from '../render';
 import { siteUrl } from '../seo';
+import { pricingTokens } from '../../../src/pricing.js';
 import type { CouponRow, Env, OrderRow, ProductRow } from '../types';
 
 const money = (n: number) => n;
@@ -880,156 +890,288 @@ const couponDelete: Handler = async ({ env, request, params }) => {
 };
 
 /* -------------------------------------------------------------------------- */
-/* Staff management                                                           */
+/* Owner & Staff accounts (migration 0007)                                    */
 /* -------------------------------------------------------------------------- */
+const ACCOUNT_COLS = `id, name, role, username, account_role AS accountRole, active, revoked,
+  last_login AS lastLogin, created_at AS createdAt, session_epoch AS sessionEpoch`;
+
 const staffList: Handler = async ({ env, request }) => {
-  await requireOwner(env, request);
+  const me = await requireOwner(env, request);
+  await ensureDefaultAdmin(env);
   const { results } = await env.DB.prepare(
-    'SELECT id, name, role, active, revoked, last_login AS lastLogin FROM staff ORDER BY created_at',
-  ).all();
-  return ok({ staff: results ?? [] }, { cacheSeconds: 0 });
+    `SELECT ${ACCOUNT_COLS} FROM staff
+      ORDER BY CASE WHEN account_role = 'admin' THEN 0 ELSE 1 END, created_at`,
+  ).all<Record<string, unknown>>();
+  const staff = (results ?? []).map((r) => ({
+    ...r,
+    accountRole: String(r.accountRole ?? 'staff') === 'admin' ? 'admin' : 'staff',
+    isSelf: Boolean(me.accountId) && String(r.id) === me.accountId,
+  }));
+  return ok({ staff }, { cacheSeconds: 0 });
 };
+
+async function usernameTaken(env: Env, username: string, exceptId: string | null): Promise<boolean> {
+  const row = await env.DB.prepare(
+    'SELECT id FROM staff WHERE username = ? COLLATE NOCASE LIMIT 1',
+  )
+    .bind(username)
+    .first<{ id: string }>();
+  if (!row) return false;
+  return exceptId ? row.id !== exceptId : true;
+}
+
+async function activeAdminCount(env: Env, exceptId: string): Promise<number> {
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM staff
+      WHERE account_role = 'admin' AND active = 1 AND revoked = 0 AND id <> ?`,
+  )
+    .bind(exceptId)
+    .first<{ n: number }>();
+  return Number(row?.n ?? 0);
+}
 
 const staffCreate: Handler = async ({ env, request }) => {
-  await requireOwner(env, request);
+  const me = await requireOwner(env, request);
   assertSameOrigin(request, env);
-  const body = await readJson<{ name?: string; role?: string; pin?: string }>(request);
-  const name = String(body.name ?? '').trim();
-  const pin = String(body.pin ?? '').trim();
-  const role = ['Kitchen', 'Packing', 'Dispatch'].includes(String(body.role))
-    ? String(body.role)
-    : 'Kitchen';
-  if (!name) throw badRequest('Enter a name.', { 'ns-name': 'Enter a name.' });
-  if (!/^\d{4}$/.test(pin)) {
-    throw badRequest('Use exactly 4 digits.', { 'ns-pin': 'Use exactly 4 digits.' });
-  }
-  const { hash, salt } = await makePin(pin);
-  const id = 's' + Date.now().toString(36) + randomToken(2);
-  await env.DB.prepare(
-    'INSERT INTO staff (id, name, role, pin_hash, pin_salt, active, revoked, created_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)',
-  )
-    .bind(id, name.slice(0, 60), role, hash, salt, Date.now())
-    .run();
-  await audit(
-    env,
-    { type: 'owner', name: 'Owner' },
-    'staff.created',
-    id,
-    `${name} (${role})`,
-    clientIp(request),
-  );
-  return ok({ message: 'Login created.', id }, { cacheSeconds: 0 });
-};
-
-const staffUpdate: Handler = async ({ env, request, params }) => {
-  await requireOwner(env, request);
-  assertSameOrigin(request, env);
-  const id = String(params.id ?? '');
-  const existing = await env.DB.prepare('SELECT id, name, role FROM staff WHERE id = ?')
-    .bind(id)
-    .first<{ id: string; name: string; role: string }>();
-  if (!existing) throw notFound('That staff login no longer exists.');
-
   const body = await readJson<{
-    active?: boolean;
-    pin?: string;
     name?: string;
+    username?: string;
+    password?: string;
+    pin?: string;
+    accountRole?: string;
     role?: string;
   }>(request);
 
-  if (typeof body.active === 'boolean') {
-    await env.DB.prepare(
-      'UPDATE staff SET active = ?, session_epoch = session_epoch + 1 WHERE id = ?',
-    )
-      .bind(body.active ? 1 : 0, id)
-      .run();
-    await audit(
-      env,
-      { type: 'owner', name: 'Owner' },
-      body.active ? 'staff.resumed' : 'staff.paused',
-      id,
-      existing.name,
-      clientIp(request),
-    );
-  }
-  if (body.pin !== undefined) {
-    const pin = String(body.pin).trim();
-    if (!/^\d{4}$/.test(pin)) {
-      throw badRequest('Use exactly 4 digits.', { 'ns-pin': 'Use exactly 4 digits.' });
+  const name = String(body.name ?? '').trim().slice(0, 60);
+  let username = String(body.username ?? '').trim().toLowerCase();
+  const password = String(body.password ?? body.pin ?? '').trim();
+  const accountRole = String(body.accountRole ?? 'staff').toLowerCase() === 'admin' ? 'admin' : 'staff';
+  const legacyRoles = ['Kitchen', 'Packing', 'Dispatch', 'Staff', 'Admin'];
+  const role =
+    accountRole === 'admin'
+      ? 'Admin'
+      : legacyRoles.includes(String(body.role))
+        ? String(body.role)
+        : 'Staff';
+
+  if (!name) throw badRequest('Enter the person’s name.', { 'ns-name': 'Enter a name.' });
+  if (!username) {
+    // Older clients only sent a name: derive a readable username from it.
+    const base =
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24) || 'staff';
+    username = base.length >= 3 ? base : `${base}-staff`;
+    let candidate = username;
+    for (let n = 2; (await usernameTaken(env, candidate, null)) && n < 100; n += 1) {
+      candidate = `${username}-${n}`.slice(0, 32);
     }
-    const { hash, salt } = await makePin(pin);
+    username = candidate;
+  }
+  const uProb = usernameProblem(username);
+  if (uProb) throw badRequest(uProb, { 'ns-username': uProb });
+  const pProb = accountPasswordProblem(password);
+  if (pProb) throw badRequest(pProb, { 'ns-password': pProb });
+  if (await usernameTaken(env, username, null)) {
+    throw badRequest('That username is already in use.', {
+      'ns-username': 'That username is already in use.',
+    });
+  }
+
+  const { hash, salt } = await makePin(password);
+  const id = 's' + Date.now().toString(36) + randomToken(2);
+  try {
+    await env.DB.prepare(
+      `INSERT INTO staff (id, name, role, username, account_role, pin_hash, pin_salt, active, revoked, created_at, session_epoch)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, 1)`,
+    )
+      .bind(id, name, role, username, accountRole, hash, salt, Date.now())
+      .run();
+  } catch {
+    // Pre-0007 schema fallback: legacy CHECK on role only allows kitchen roles.
+    await env.DB.prepare(
+      `INSERT INTO staff (id, name, role, pin_hash, pin_salt, active, revoked, created_at, session_epoch)
+       VALUES (?, ?, 'Kitchen', ?, ?, 1, 0, ?, 1)`,
+    )
+      .bind(id, name, hash, salt, Date.now())
+      .run();
+  }
+
+  await audit(
+    env,
+    { type: 'owner', name: me.name },
+    accountRole === 'admin' ? 'account.admin.created' : 'staff.created',
+    id,
+    `${name} (${username}, ${accountRole})`,
+    clientIp(request),
+  );
+  return ok(
+    { message: `${accountRole === 'admin' ? 'Administrator' : 'Staff'} account created.`, id, username },
+    { cacheSeconds: 0 },
+  );
+};
+
+const staffUpdate: Handler = async ({ env, request, params }) => {
+  const me = await requireOwner(env, request);
+  assertSameOrigin(request, env);
+  const id = String(params.id ?? '');
+  const existing = await env.DB.prepare(
+    'SELECT id, name, role, username, account_role AS accountRole, active, revoked FROM staff WHERE id = ?',
+  )
+    .bind(id)
+    .first<{
+      id: string;
+      name: string;
+      role: string;
+      username: string | null;
+      accountRole: string;
+      active: number;
+      revoked: number;
+    }>();
+  if (!existing) throw notFound('That account no longer exists.');
+
+  const body = await readJson<{
+    active?: boolean;
+    password?: string;
+    pin?: string;
+    name?: string;
+    role?: string;
+    username?: string;
+    accountRole?: string;
+  }>(request);
+
+  const isSelf = Boolean(me.accountId) && me.accountId === id;
+  const targetWasAdmin = existing.accountRole === 'admin';
+  const newAccountRole =
+    body.accountRole === undefined
+      ? existing.accountRole
+      : String(body.accountRole).toLowerCase() === 'admin'
+        ? 'admin'
+        : 'staff';
+
+  if (isSelf && (body.active === false || newAccountRole !== 'admin')) {
+    throw badRequest('You cannot disable or demote the account you are signed in with.');
+  }
+  if (targetWasAdmin && newAccountRole !== 'admin' && (await activeAdminCount(env, id)) === 0) {
+    throw badRequest('Keep at least one active administrator.');
+  }
+
+  const changed: string[] = [];
+
+  if (body.active !== undefined) {
+    await env.DB.prepare(
+      'UPDATE staff SET active = ?, revoked = ?, session_epoch = session_epoch + 1 WHERE id = ?',
+    )
+      .bind(body.active ? 1 : 0, body.active ? 0 : existing.revoked, id)
+      .run();
+    changed.push(body.active ? 'enabled' : 'disabled');
+  }
+
+  const passwordRaw = body.password ?? body.pin;
+  if (passwordRaw !== undefined && String(passwordRaw).trim() !== '') {
+    const password = String(passwordRaw).trim();
+    const pProb = accountPasswordProblem(password);
+    if (pProb) throw badRequest(pProb, { 'ns-password': pProb });
+    const { hash, salt } = await makePin(password);
     await env.DB.prepare(
       'UPDATE staff SET pin_hash = ?, pin_salt = ?, session_epoch = session_epoch + 1 WHERE id = ?',
     )
       .bind(hash, salt, id)
       .run();
-    await audit(
-      env,
-      { type: 'owner', name: 'Owner' },
-      'staff.pin.changed',
-      id,
-      existing.name,
-      clientIp(request),
-    );
+    changed.push('password reset');
   }
+
   if (body.name !== undefined) {
     const name = String(body.name).trim().slice(0, 60);
     if (!name) throw badRequest('Enter a name.');
-    await env.DB.prepare(
-      'UPDATE staff SET name = ?, session_epoch = session_epoch + 1 WHERE id = ?',
-    )
+    await env.DB.prepare('UPDATE staff SET name = ?, session_epoch = session_epoch + 1 WHERE id = ?')
       .bind(name, id)
       .run();
-    await audit(
-      env,
-      { type: 'owner', name: 'Owner' },
-      'staff.renamed',
-      id,
-      name,
-      clientIp(request),
-    );
+    changed.push('name');
   }
-  if (body.role !== undefined) {
-    const role = String(body.role);
-    if (!['Kitchen', 'Packing', 'Dispatch'].includes(role)) {
-      throw badRequest('Role must be Kitchen, Packing, or Dispatch.');
+
+  if (body.username !== undefined) {
+    const username = String(body.username).trim().toLowerCase();
+    const uProb = usernameProblem(username);
+    if (uProb) throw badRequest(uProb, { 'ns-username': uProb });
+    if (await usernameTaken(env, username, id)) {
+      throw badRequest('That username is already in use.', {
+        'ns-username': 'That username is already in use.',
+      });
     }
+    await env.DB.prepare(
+      'UPDATE staff SET username = ?, session_epoch = session_epoch + 1 WHERE id = ?',
+    )
+      .bind(username, id)
+      .run();
+    changed.push('username');
+  }
+
+  if (body.accountRole !== undefined && newAccountRole !== existing.accountRole) {
+    const role = newAccountRole === 'admin' ? 'Admin' : 'Staff';
+    await env.DB.prepare(
+      'UPDATE staff SET account_role = ?, role = ?, session_epoch = session_epoch + 1 WHERE id = ?',
+    )
+      .bind(newAccountRole, role, id)
+      .run();
+    changed.push(`role → ${newAccountRole}`);
+  } else if (body.role !== undefined && newAccountRole === 'staff') {
+    const role = ['Kitchen', 'Packing', 'Dispatch', 'Staff'].includes(String(body.role))
+      ? String(body.role)
+      : 'Staff';
     await env.DB.prepare(
       'UPDATE staff SET role = ?, session_epoch = session_epoch + 1 WHERE id = ?',
     )
       .bind(role, id)
       .run();
-    await audit(
-      env,
-      { type: 'owner', name: 'Owner' },
-      'staff.role.changed',
-      id,
-      `${existing.name} → ${role}`,
-      clientIp(request),
-    );
+    changed.push(`role → ${role}`);
   }
-  return ok({ message: 'Saved.' }, { cacheSeconds: 0 });
+
+  if (!changed.length) throw badRequest('Nothing to update.');
+
+  await audit(
+    env,
+    { type: 'owner', name: me.name },
+    'account.updated',
+    id,
+    `${existing.name}: ${changed.join(', ')}`,
+    clientIp(request),
+  );
+  return ok({ message: 'Account saved.', changed }, { cacheSeconds: 0 });
 };
 
 const staffRevoke: Handler = async ({ env, request, params }) => {
-  await requireOwner(env, request);
+  const me = await requireOwner(env, request);
   assertSameOrigin(request, env);
   const id = String(params.id ?? '');
-  const res = await env.DB.prepare(
+  if (me.accountId && me.accountId === id) {
+    throw badRequest('You cannot delete the account you are signed in with.');
+  }
+  const existing = await env.DB.prepare(
+    'SELECT name, account_role AS accountRole FROM staff WHERE id = ?',
+  )
+    .bind(id)
+    .first<{ name: string; accountRole: string }>();
+  if (!existing) throw notFound('That account no longer exists.');
+  if (existing.accountRole === 'admin' && (await activeAdminCount(env, id)) === 0) {
+    throw badRequest('Keep at least one active administrator.');
+  }
+  await env.DB.prepare(
     'UPDATE staff SET revoked = 1, active = 0, session_epoch = session_epoch + 1 WHERE id = ?',
   )
     .bind(id)
     .run();
-  if ((res.meta?.changes ?? 0) === 0) throw notFound('That login no longer exists.');
   await audit(
     env,
-    { type: 'owner', name: 'Owner' },
-    'staff.revoked',
+    { type: 'owner', name: me.name },
+    'account.revoked',
     id,
-    '',
+    existing.name,
     clientIp(request),
   );
-  return ok({ message: 'Login revoked.' }, { cacheSeconds: 0 });
+  return ok({ message: 'Account deleted. Any open session ended immediately.' }, { cacheSeconds: 0 });
 };
 
 /* -------------------------------------------------------------------------- */
@@ -1037,11 +1179,13 @@ const staffRevoke: Handler = async ({ env, request, params }) => {
 /* -------------------------------------------------------------------------- */
 const settingsGet: Handler = async ({ env, request }) => {
   await requireOwner(env, request);
-  const [settings, ownerCred] = await Promise.all([
+  const [settings, ownerCred, overdue] = await Promise.all([
     getSettings(env),
     getOwnerCredentialState(env),
+    getOverdueSettings(env),
   ]);
   const base = siteUrl(env, request);
+  const mpesa = mpesaStatus(env, settings);
 
   return ok(
     {
@@ -1056,6 +1200,11 @@ const settingsGet: Handler = async ({ env, request }) => {
       mpesaTill: settings.mpesa_till ?? '',
       mpesaPaybill: settings.mpesa_paybill ?? '',
       mpesaAccount: settings.mpesa_account ?? '',
+      mpesa,
+      mpesaInstructions: settings.mpesa_instructions ?? '',
+      paystackPublicKey: settings.paystack_public_key ?? '',
+      expectedMinutes: overdue.expectedMinutes,
+      overdueMinutes: overdue.overdueMinutes,
       videos: {
         grill: settings['videos.grill'] ?? '',
         pan: settings['videos.pan'] ?? '',
@@ -1098,6 +1247,10 @@ const settingsUpdate: Handler = async ({ env, request }) => {
     mpesaTill?: string;
     mpesaPaybill?: string;
     mpesaAccount?: string;
+    mpesaInstructions?: string;
+    paystackPublicKey?: string;
+    expectedMinutes?: number;
+    overdueMinutes?: number;
     videos?: Record<string, string>;
     ga4Id?: string;
     metaPixelId?: string;
@@ -1160,6 +1313,40 @@ const settingsUpdate: Handler = async ({ env, request }) => {
   if (body.mpesaAccount !== undefined) {
     await setSetting(env, 'mpesa_account', String(body.mpesaAccount).trim().slice(0, 40), 1);
     changed.push('mpesa_account');
+  }
+  if (body.mpesaInstructions !== undefined) {
+    await setSetting(
+      env,
+      'mpesa_instructions',
+      String(body.mpesaInstructions).trim().slice(0, 400),
+      1,
+    );
+    changed.push('mpesa_instructions');
+  }
+  if (body.paystackPublicKey !== undefined) {
+    const v = String(body.paystackPublicKey).trim().slice(0, 120);
+    if (v && !/^pk_(test|live)_[A-Za-z0-9]+$/.test(v)) {
+      throw badRequest('A Paystack public key starts with pk_test_ or pk_live_.', {
+        'k-pk': 'Looks like pk_live_… or pk_test_…',
+      });
+    }
+    await setSetting(env, 'paystack_public_key', v, 1);
+    changed.push('paystack_public_key');
+  }
+  for (const [field, key] of [
+    ['expectedMinutes', 'expected_minutes'],
+    ['overdueMinutes', 'overdue_minutes'],
+  ] as const) {
+    const raw = body[field];
+    if (raw === undefined) continue;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 15 || n > 1440) {
+      throw badRequest('Choose between 15 and 1440 minutes.', {
+        ['k-' + field]: 'Between 15 and 1440 minutes.',
+      });
+    }
+    await setSetting(env, key, String(n), 1);
+    changed.push(key);
   }
 
   for (const key of ['whatsapp', 'phone'] as const) {
@@ -1253,6 +1440,11 @@ function buildOrderFilter(url: URL): { where: string; binds: unknown[]; orderBy:
     clauses.push('refunded_at IS NOT NULL');
   } else if (status === 'open') {
     clauses.push('status < 5 AND cancelled_at IS NULL');
+  } else if (status === 'overdue') {
+    clauses.push(
+      'status < 5 AND cancelled_at IS NULL AND COALESCE(expected_at, created_at + 90 * 60000) < ?',
+    );
+    binds.push(Date.now());
   }
 
   const q = (url.searchParams.get('q') ?? '').trim();
@@ -1301,33 +1493,52 @@ const ordersList: Handler = async ({ env, request, url }) => {
 
   const orders = results ?? [];
   const summaryByOrder = new Map<string, string>();
-  if (orders.length) {
-    const placeholders = orders.map(() => '?').join(',');
+  const grouped = new Map<string, string[]>();
+  // D1 caps bound parameters per statement (100): chunk the page's order ids.
+  for (let i = 0; i < orders.length; i += 80) {
+    const chunk = orders.slice(i, i + 80);
+    const placeholders = chunk.map(() => '?').join(',');
     const { results: items } = await env.DB.prepare(
       `SELECT order_id, name, qty FROM order_items WHERE order_id IN (${placeholders}) ORDER BY id`,
     )
-      .bind(...orders.map((o) => o.id))
+      .bind(...chunk.map((o) => o.id))
       .all<{ order_id: string; name: string; qty: number }>();
-    const grouped = new Map<string, string[]>();
     for (const it of items ?? []) {
       const list = grouped.get(it.order_id) ?? [];
       list.push(`${it.qty}× ${it.name}`);
       grouped.set(it.order_id, list);
     }
-    for (const [oid, parts] of grouped) summaryByOrder.set(oid, parts.join(', '));
   }
+  for (const [oid, parts] of grouped) summaryByOrder.set(oid, parts.join(', '));
+
+  const overdueSettings = await getOverdueSettings(env);
+  const now = Date.now();
 
   return ok(
     {
-      orders: orders.map((o) => ({
-        ...o,
-        itemsSummary: summaryByOrder.get(o.id) ?? '',
-      })),
+      orders: orders.map((o) => {
+        const overdue = overdueInfo(o, overdueSettings, now);
+        return {
+          ...o,
+          itemsSummary: summaryByOrder.get(o.id) ?? '',
+          statusKey: o.cancelled_at ? 'cancelled' : (STAFF_STATUS_KEYS[o.status] ?? 'pending'),
+          statusLabel: o.cancelled_at
+            ? 'Cancelled'
+            : (STAFF_STATUS_LABELS[o.status] ?? String(o.status)),
+          overdue: overdue.overdue,
+          expectedAt: overdue.expectedAt,
+          ageMinutes: overdue.ageMinutes,
+          minutesOverdue: overdue.minutesOverdue,
+        };
+      }),
       total,
       page,
       pages: Math.max(1, Math.ceil(total / limit)),
       limit,
       statusLabels: STATUS_LABELS,
+      staffStatusLabels: STAFF_STATUS_LABELS,
+      overdueMinutes: overdueSettings.overdueMinutes,
+      expectedMinutes: overdueSettings.expectedMinutes,
     },
     { cacheSeconds: 0 },
   );
@@ -1456,6 +1667,63 @@ const orderAdvance: Handler = async ({ env, request, params }) => {
   );
 };
 
+const orderStatus: Handler = async ({ env, request, params }) => {
+  const me = await requireOwner(env, request);
+  assertSameOrigin(request, env);
+  const id = String(params.id ?? '').toUpperCase();
+  const body = await readJson<{
+    status?: string | number;
+    to?: string | number;
+    riderName?: string;
+    riderPhone?: string;
+    reason?: string;
+  }>(request);
+
+  const parsed = parseStaffStatus(body.status ?? body.to);
+  if (parsed === null) throw badRequest('Choose a valid order status.');
+
+  const riderPhone = body.riderPhone ? normalizePhone(body.riderPhone) : '';
+  if (parsed === 4) {
+    if (!String(body.riderName ?? '').trim()) {
+      throw badRequest('Enter the rider’s name.', { ['rn-' + id]: 'Enter the rider’s name.' });
+    }
+    if (!riderPhone) {
+      throw badRequest('Enter the rider’s phone.', {
+        ['rp-' + id]: 'Enter a valid Kenyan phone number.',
+      });
+    }
+  }
+
+  const { order } = await setOrderStatus(
+    env,
+    id,
+    parsed,
+    { type: 'owner', name: me.name },
+    {
+      riderName: String(body.riderName ?? '').trim(),
+      riderPhone: riderPhone || '',
+      ip: clientIp(request),
+      reason: String(body.reason ?? '').trim().slice(0, 200),
+    },
+  );
+  const details = await loadOrder(env, id);
+  const settings = await getOverdueSettings(env);
+  return ok(
+    {
+      order: {
+        ...ticketOrder(order, details?.items ?? [], nextAction(order), overdueInfo(order, settings)),
+        statusKey: order.cancelled_at
+          ? 'cancelled'
+          : (STAFF_STATUS_KEYS[order.status] ?? 'pending'),
+      },
+      message: order.cancelled_at
+        ? `Order ${order.id} cancelled.`
+        : `Order ${order.id} → ${STAFF_STATUS_LABELS[order.status] ?? order.status}`,
+    },
+    { cacheSeconds: 0 },
+  );
+};
+
 const orderReceipt: Handler = async ({ env, request, params }) => {
   await requireOwner(env, request);
   assertSameOrigin(request, env);
@@ -1550,6 +1818,275 @@ const orderNote: Handler = async ({ env, request, params }) => {
     clientIp(request),
   );
   return ok({ supportNote: note, message: 'Support note saved.' }, { cacheSeconds: 0 });
+};
+
+/* -------------------------------------------------------------------------- */
+/* Pricing — the single control surface for every monetary value              */
+/* -------------------------------------------------------------------------- */
+/**
+ * Every price the business charges lives in D1:
+ *   • products.price   — menu/pack prices (same rows checkout charges from)
+ *   • areas.fee        — delivery + pickup fees (same rows priceCart charges)
+ *   • coupons          — percentage/fixed discounts and minimum spend
+ * There is no base fee, service charge or packaging charge in this shop, so
+ * none is invented here. This endpoint reads and writes exactly those rows so
+ * the admin edits one place and the storefront, checkout and new orders all use
+ * the new numbers. Orders already placed keep order_items.price and orders.fee
+ * (the recorded snapshot), which is why changing a price never rewrites history.
+ */
+async function pricingSnapshot(env: Env) {
+  const [products, areaRows, couponRows, overdue] = await Promise.all([
+    listProducts(env),
+    listAreas(env),
+    env.DB.prepare(
+      'SELECT id, code, kind, pct, amount, min_spend AS minSpend, active, max_uses AS maxUses, uses, expires_at AS expiresAt FROM coupons ORDER BY created_at DESC',
+    ).all<Record<string, unknown>>(),
+    getOverdueSettings(env),
+  ]);
+  const tokens = pricingTokens(
+    products.map((p) => ({ price: p.price })),
+    areaRows.map((a) => ({ fee: a.fee, kind: a.kind })),
+  );
+  const livePrices = products.map((p) => p.price).filter((n) => Number.isFinite(n) && n > 0);
+  return {
+    products: products.map((p) => ({
+      id: p.id,
+      name: p.name,
+      short: p.short,
+      price: p.price,
+      stock: p.stock,
+      meat: p.meat,
+      position: p.position,
+    })),
+    areas: areaRows.map((a) => ({ id: a.id, name: a.name, fee: a.fee, kind: a.kind })),
+    coupons: couponRows.results ?? [],
+    tokens,
+    priceRange: livePrices.length
+      ? {
+          min: Math.min(...livePrices),
+          max: Math.max(...livePrices),
+        }
+      : { min: 0, max: 0 },
+    expectedMinutes: overdue.expectedMinutes,
+    source: 'D1 · products.price, areas.fee, coupons',
+  };
+}
+
+const pricingGet: Handler = async ({ env, request }) => {
+  await requireOwner(env, request);
+  return ok(await pricingSnapshot(env), { cacheSeconds: 0 });
+};
+
+interface PricingInput {
+  prices?: { id?: string; price?: number }[];
+  fees?: { id?: number; fee?: number }[];
+  coupons?: {
+    id?: number;
+    kind?: string;
+    pct?: number;
+    amount?: number;
+    minSpend?: number;
+    active?: boolean;
+  }[];
+}
+
+const pricingUpdate: Handler = async ({ env, request }) => {
+  const me = await requireOwner(env, request);
+  assertSameOrigin(request, env);
+  const body = await readJson<PricingInput>(request);
+  const statements: { sql: string; binds: unknown[] }[] = [];
+  const changed: string[] = [];
+
+  const prices = Array.isArray(body.prices) ? body.prices : [];
+  if (prices.length > 200) throw badRequest('Too many price rows in one save.');
+  const productRows = await env.DB.prepare('SELECT id, name, price FROM products').all<{
+    id: string;
+    name: string;
+    price: number;
+  }>();
+  const productMap = new Map((productRows.results ?? []).map((p) => [p.id, p]));
+  const seenProducts = new Set<string>();
+  for (const row of prices) {
+    const id = String(row?.id ?? '');
+    const product = productMap.get(id);
+    if (!product) throw badRequest('A product in this save no longer exists.', { [`pp-${id}`]: 'Unknown item.' });
+    if (seenProducts.has(id)) continue;
+    seenProducts.add(id);
+    const price = Number(row.price);
+    if (!Number.isInteger(price) || price < 1 || price > 1_000_000) {
+      throw badRequest('Enter a whole price between 1 and 1,000,000.', {
+        [`pp-${id}`]: 'Whole number above zero.',
+      });
+    }
+    if (price === product.price) continue;
+    statements.push({
+      sql: 'UPDATE products SET price = ?, updated_at = ? WHERE id = ?',
+      binds: [price, Date.now(), id],
+    });
+    changed.push(`${product.name}: ${product.price} → ${price}`);
+  }
+
+  const fees = Array.isArray(body.fees) ? body.fees : [];
+  if (fees.length > 200) throw badRequest('Too many fee rows in one save.');
+  const areaRows = await env.DB.prepare('SELECT id, name, fee FROM areas').all<{
+    id: number;
+    name: string;
+    fee: number;
+  }>();
+  const areaMap = new Map((areaRows.results ?? []).map((a) => [Number(a.id), a]));
+  const seenAreas = new Set<number>();
+  for (const row of fees) {
+    const id = Number(row?.id);
+    const area = areaMap.get(id);
+    if (!area) throw badRequest('A delivery zone in this save no longer exists.', { [`af-${id}`]: 'Unknown zone.' });
+    if (seenAreas.has(id)) continue;
+    seenAreas.add(id);
+    const fee = Number(row.fee);
+    if (!Number.isInteger(fee) || fee < 0 || fee > 100_000) {
+      throw badRequest('Enter a whole fee between 0 and 100,000.', {
+        [`af-${id}`]: 'Whole number, 0 or more.',
+      });
+    }
+    if (fee === area.fee) continue;
+    statements.push({
+      sql: 'UPDATE areas SET fee = ? WHERE id = ?',
+      binds: [fee, id],
+    });
+    changed.push(`${area.name} delivery: ${area.fee} → ${fee}`);
+  }
+
+  const coupons = Array.isArray(body.coupons) ? body.coupons : [];
+  if (coupons.length > 100) throw badRequest('Too many coupons in one save.');
+  const couponRows = await env.DB.prepare(
+    'SELECT id, code, kind, pct, amount, min_spend FROM coupons',
+  ).all<{ id: number; code: string; kind: string; pct: number; amount: number; min_spend: number }>();
+  const couponMap = new Map((couponRows.results ?? []).map((c) => [Number(c.id), c]));
+  const seenCoupons = new Set<number>();
+  for (const row of coupons) {
+    const id = Number(row?.id);
+    const coupon = couponMap.get(id);
+    if (!coupon) throw badRequest('A discount in this save no longer exists.');
+    if (seenCoupons.has(id)) continue;
+    seenCoupons.add(id);
+    const kind = row.kind === 'fixed' || row.kind === 'pct' ? row.kind : coupon.kind;
+    const pct = row.pct === undefined ? coupon.pct : Number(row.pct);
+    const amount = row.amount === undefined ? coupon.amount : Number(row.amount);
+    const minSpend = row.minSpend === undefined ? coupon.min_spend : Number(row.minSpend);
+    if (kind === 'pct' && (!Number.isInteger(pct) || pct < 1 || pct > 90)) {
+      throw badRequest('Percentage discounts are 1–90%.', { [`nc-${id}`]: '1–90%.' });
+    }
+    if (kind === 'fixed' && (!Number.isInteger(amount) || amount < 10 || amount > 1_000_000)) {
+      throw badRequest('Fixed discounts must be at least KSh 10.', { [`nc-${id}`]: 'KSh 10 or more.' });
+    }
+    if (!Number.isInteger(minSpend) || minSpend < 0 || minSpend > 1_000_000) {
+      throw badRequest('Minimum spend must be zero or a whole amount.', { [`nc-${id}`]: '0 or more.' });
+    }
+    const active = row.active === undefined ? undefined : row.active ? 1 : 0;
+    if (
+      kind === coupon.kind &&
+      pct === coupon.pct &&
+      amount === coupon.amount &&
+      minSpend === coupon.min_spend &&
+      active === undefined
+    ) {
+      continue;
+    }
+    statements.push({
+      sql: active === undefined
+        ? 'UPDATE coupons SET kind = ?, pct = ?, amount = ?, min_spend = ? WHERE id = ?'
+        : 'UPDATE coupons SET kind = ?, pct = ?, amount = ?, min_spend = ?, active = ? WHERE id = ?',
+      binds:
+        active === undefined
+          ? [kind, pct, amount, minSpend, id]
+          : [kind, pct, amount, minSpend, active, id],
+    });
+    changed.push(
+      `Coupon ${coupon.code}: ${kind === 'pct' ? `${pct}%` : `KSh ${amount}`} (min ${minSpend})`,
+    );
+  }
+
+  if (!statements.length) {
+    return ok({ changed: [], message: 'No pricing changes to save.', ...(await pricingSnapshot(env)) }, { cacheSeconds: 0 });
+  }
+
+  await env.DB.batch(statements.map((s) => env.DB.prepare(s.sql).bind(...s.binds)));
+  await audit(
+    env,
+    { type: 'owner', name: me.name },
+    'pricing.updated',
+    `${statements.length} row(s)`,
+    changed.join('; ').slice(0, 400),
+    clientIp(request),
+  );
+  return ok(
+    {
+      changed,
+      message: 'Pricing saved. The storefront, checkout and new orders use these numbers immediately.',
+      ...(await pricingSnapshot(env)),
+    },
+    { cacheSeconds: 0 },
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* M-Pesa configuration                                                       */
+/* -------------------------------------------------------------------------- */
+/**
+ * The Paystack secret key is a Cloudflare Pages secret (PAYSTACK_SECRET_KEY).
+ * It is never stored in D1 and never returned by an API — this endpoint only
+ * reports whether it is present, its mode, and the exact webhook URL to paste
+ * into the Paystack dashboard. Till/Paybill/account/instructions ARE owner
+ * settings and persist in D1; they are readable only behind requireOwner.
+ * Staff and customers can never reach this handler (role check, not UI).
+ */
+const mpesaGet: Handler = async ({ env, request }) => {
+  await requireOwner(env, request);
+  const settings = await getSettings(env);
+  const status = mpesaStatus(env, settings);
+  const base = siteUrl(env, request);
+  return ok(
+    {
+      status,
+      till: settings.mpesa_till ?? '',
+      paybill: settings.mpesa_paybill ?? '',
+      account: settings.mpesa_account ?? '',
+      instructions: settings.mpesa_instructions ?? '',
+      publicKey: settings.paystack_public_key ?? '',
+      offline: settings.offline === '1',
+      paystack: {
+        configured: status.stkLive,
+        mode: status.mode,
+        secretEnvVar: 'PAYSTACK_SECRET_KEY',
+        secretInEnv: status.stkLive,
+        webhookUrl: `${base}/api/webhooks/paystack`,
+        publicKeyConfigured: Boolean((settings.paystack_public_key ?? '').trim()),
+      },
+      nextStep:
+        status.state === 'active'
+          ? 'Automated M-Pesa STK push is live. Customers pay from the order tracker.'
+          : status.state === 'manual'
+            ? 'Manual M-Pesa works. To switch on automated STK push, add PAYSTACK_SECRET_KEY as a Cloudflare Pages secret (and to .dev.vars locally), then redeploy.'
+            : 'Add your Till or Paybill below to accept manual M-Pesa, then add PAYSTACK_SECRET_KEY as a Cloudflare Pages secret for automated STK push.',
+    },
+    { cacheSeconds: 0 },
+  );
+};
+
+const mpesaTest: Handler = async ({ env, request }) => {
+  await requireOwner(env, request);
+  assertSameOrigin(request, env);
+  const settings = await getSettings(env);
+  const status = mpesaStatus(env, settings);
+  return ok(
+    {
+      status,
+      message:
+        status.state === 'active'
+          ? `Paystack key detected (${status.mode}). Test a KSh 1 order from the tracker to confirm the STK prompt reaches a phone.`
+          : 'No Paystack secret detected on this deployment. Manual M-Pesa details are saved; automated STK push needs PAYSTACK_SECRET_KEY.',
+    },
+    { cacheSeconds: 0 },
+  );
 };
 
 /* -------------------------------------------------------------------------- */
@@ -1923,10 +2460,15 @@ group('/api/admin', [
   ['DELETE', '/staff/:id', staffRevoke],
   ['GET', '/settings', settingsGet],
   ['PUT', '/settings', settingsUpdate],
+  ['GET', '/pricing', pricingGet],
+  ['PUT', '/pricing', pricingUpdate],
+  ['GET', '/mpesa', mpesaGet],
+  ['POST', '/mpesa/test', mpesaTest],
   ['GET', '/orders', ordersList],
   ['GET', '/orders.csv', ordersExport],
   ['GET', '/orders/:id', orderDetail],
   ['POST', '/orders/:id/advance', orderAdvance],
+  ['POST', '/orders/:id/status', orderStatus],
   ['POST', '/orders/:id/receipt', orderReceipt],
   ['POST', '/orders/:id/cancel', orderCancel],
   ['POST', '/orders/:id/refund', orderRefund],

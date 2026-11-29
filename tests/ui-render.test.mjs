@@ -265,17 +265,22 @@ describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE}
     assert.ok(!markup.includes('Your pack is ready'), 'order detail must not leak');
   });
 
-  test('staff route shows the PIN sign in with the roster', async () => {
+  test('staff route shows the unified username sign in', async () => {
     const { html, document, errors } = await renderRoute('/staff');
-    assert.ok(html().includes('Kitchen sign in'));
-    assert.ok(html().includes('Cook A'));
+    const markup = html();
+    assert.ok(markup.includes('Owner &amp; staff') || markup.includes('Owner & staff'));
+    assert.ok(markup.includes('Sign in'));
+    assert.ok(markup.includes('Username'));
+    assert.ok(!markup.includes('Kitchen sign in'), 'the kitchen-era login is gone');
     assert.equal(document.getElementById('top').hidden, true, 'storefront header should be hidden in the portal');
     assert.deepEqual(errors, []);
   });
 
-  test('admin route shows the owner PIN sign in and hides the demo PIN in production', async () => {
+  test('admin route shows the same unified sign in', async () => {
     const { html, errors } = await renderRoute('/admin');
-    assert.ok(html().includes('Owner sign in'));
+    const markup = html();
+    assert.ok(markup.includes('Sign in'));
+    assert.ok(markup.includes('Password or PIN'));
     assert.deepEqual(errors, []);
   });
 

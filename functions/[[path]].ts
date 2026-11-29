@@ -27,6 +27,7 @@ import './lib/routes/track';
 import './lib/routes/staff';
 import './lib/routes/admin';
 import './lib/routes/media';
+import './lib/routes/auth';
 
 export interface PagesContext {
   request: Request;

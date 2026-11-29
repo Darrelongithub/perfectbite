@@ -591,7 +591,7 @@ describe('PIN and session hardening', { skip: up ? false : 'no server' }, () => 
   test('a wrong PIN is refused with a generic message', async () => {
     const res = await call('POST', '/api/staff/login', { body: { staffId: 's1', pin: '0000' } });
     assert.equal(res.status, 400);
-    assert.match(res.data.error, /Wrong PIN/i);
+    assert.match(res.data.error, /Wrong username or password|Wrong PIN/i);
   });
 
   test('the staff PIN hash never appears in a response', async () => {
@@ -904,4 +904,284 @@ describe('hygiene', { skip: up ? false : 'no server' }, () => {
 
 after(() => {
   if (!up) console.log(`\nStart the server first:  npm run db:local && npm run dev\n(base ${BASE})\n`);
+});
+
+
+/* -------------------------------------------------------------------------- */
+/* Owner / Staff redesign (migration 0007)                                    */
+/* -------------------------------------------------------------------------- */
+describe('owner & staff accounts', { skip: up ? false : 'no server' }, () => {
+  test('the default administrator signs in with admin / 0000', async () => {
+    const jarA = jar();
+    const res = await call('POST', '/api/auth/login', {
+      body: { username: 'admin', password: '0000' },
+      cookies: jarA
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(res.data.role, 'admin');
+    assert.equal(res.data.user.username, 'admin');
+
+    const session = await call('GET', '/api/auth/session', { cookies: jarA });
+    assert.equal(session.data.signedIn, true);
+    assert.equal(session.data.role, 'admin');
+
+    const adminOnly = await call('GET', '/api/admin/mpesa', { cookies: jarA });
+    assert.equal(adminOnly.status, 200);
+    assert.ok(adminOnly.data.status.state);
+    assert.ok(!JSON.stringify(adminOnly.data).includes('sk_'), 'secret keys never leave the server');
+  });
+
+  test('a wrong password gets a generic refusal', async () => {
+    const res = await call('POST', '/api/auth/login', {
+      body: { username: 'admin', password: '9999' }
+    });
+    assert.equal(res.status, 400);
+    assert.match(res.data.error, /Invalid username or password/i);
+  });
+
+  test('the owner creates a staff account that can sign in and only sees orders', async () => {
+    const owner = await loginOwner();
+    const suffix = Date.now().toString(36).slice(-5);
+    const username = `jane${suffix}`;
+    const created = await call('POST', '/api/admin/staff', {
+      body: { name: 'Jane Mwangi', username, password: '4321', accountRole: 'staff' },
+      cookies: owner
+    });
+    assert.equal(created.status, 200, JSON.stringify(created.data));
+
+    const dup = await call('POST', '/api/admin/staff', {
+      body: { name: 'Jane Again', username: username.toUpperCase(), password: '4321' },
+      cookies: owner
+    });
+    assert.equal(dup.status, 400, 'usernames are unique case-insensitively');
+
+    const staff = jar();
+    const login = await call('POST', '/api/auth/login', {
+      body: { username, password: '4321' },
+      cookies: staff
+    });
+    assert.equal(login.status, 200, JSON.stringify(login.data));
+    assert.equal(login.data.role, 'staff');
+
+    for (const path of ['/api/admin/overview', '/api/admin/staff', '/api/admin/mpesa', '/api/admin/settings']) {
+      const res = await call('GET', path, { cookies: staff });
+      assert.equal(res.status, 401, `${path} must be owner-only`);
+    }
+
+    const board = await call('GET', '/api/staff/board', { cookies: staff });
+    assert.equal(board.status, 200);
+    assert.ok(Array.isArray(board.data.orders));
+    assert.ok(board.data.staff.username === username);
+    assert.ok(board.data.settings.expectedMinutes >= 15);
+
+    // Disabling the account ends its session on the next request.
+    await call('PUT', `/api/admin/staff/${created.data.id}`, { body: { active: false }, cookies: owner });
+    const after = await call('GET', '/api/staff/board', { cookies: staff });
+    assert.equal(after.status, 401);
+    await call('PUT', `/api/admin/staff/${created.data.id}`, { body: { active: true }, cookies: owner });
+    await call('DELETE', `/api/admin/staff/${created.data.id}`, { cookies: owner });
+  });
+
+  test('staff see full order details and can set any non-payment status', async () => {
+    const staff = await loginStaff('1111', 's1');
+    const board = await call('GET', '/api/staff/board', { cookies: staff });
+    assert.equal(board.status, 200);
+    const order = board.data.orders.find(o => o.status === 1) ?? board.data.orders[0];
+    assert.ok(order, 'demo seed has open orders');
+
+    const detail = await call('GET', `/api/staff/orders/${order.id}`, { cookies: staff });
+    assert.equal(detail.status, 200);
+    const ticket = detail.data.order;
+    for (const key of ['customer', 'items', 'total', 'statusLabel', 'expectedAt']) {
+      assert.ok(key in ticket, `ticket must expose ${key}`);
+    }
+    assert.ok(Array.isArray(ticket.items) && ticket.items[0].qty >= 1);
+
+    // Flexible manual status, including moving backwards to reset a mistake.
+    const toReady = await call('POST', `/api/staff/orders/${order.id}/status`, {
+      body: { status: 'ready' },
+      cookies: staff
+    });
+    assert.equal(toReady.status, 200, JSON.stringify(toReady.data));
+    const backToPreparing = await call('POST', `/api/staff/orders/${order.id}/status`, {
+      body: { status: 'preparing' },
+      cookies: staff
+    });
+    assert.equal(backToPreparing.status, 200);
+
+    // Payment is never a menu item, and nothing unpaid may be dispatched or completed.
+    const pay = await call('POST', `/api/staff/orders/${order.id}/status`, {
+      body: { status: 'paid' },
+      cookies: staff
+    });
+    assert.equal(pay.status, 403);
+
+    const dispatch = await call('POST', `/api/staff/orders/${order.id}/status`, {
+      body: { status: 'out', riderName: 'Kim', riderPhone: '0712345678' },
+      cookies: staff
+    });
+    assert.equal(dispatch.status, 409);
+    const complete = await call('POST', `/api/staff/orders/${order.id}/status`, {
+      body: { status: 'completed' },
+      cookies: staff
+    });
+    assert.equal(complete.status, 409, 'an unpaid order cannot be completed');
+  });
+
+  test('overdue is derived from the expected time', async () => {
+    const owner = await loginOwner();
+    const staff = await loginStaff('1111', 's1');
+    const created = await call('POST', '/api/orders', {
+      body: {
+        items: [{ id: 'cheese', qty: 1 }],
+        customer: {
+          name: 'Overdue Tester',
+          phone: '0711222333',
+          county: 'Nairobi',
+          area: 'Kilimani',
+          street: 'Test Street',
+          landmark: 'Test landmark'
+        }
+      }
+    });
+    assert.equal(created.status, 200, JSON.stringify(created.data));
+    const id = created.data.order.id;
+
+    const board = await call('GET', '/api/staff/board', { cookies: staff });
+    const fresh = [...board.data.orders, ...board.data.completed].find(o => o.id === id);
+    assert.ok(fresh, 'the new order is on the staff board');
+    assert.equal(fresh.overdue, false);
+    assert.ok(fresh.expectedAt > Date.now(), 'expected time is in the future');
+
+    const overdueNow = await call('GET', '/api/admin/orders?status=overdue', { cookies: owner });
+    assert.equal(overdueNow.status, 200);
+    assert.ok(Array.isArray(overdueNow.data.orders));
+
+    const cancelled = await call('POST', '/api/staff/orders/' + id + '/status', {
+      body: { status: 'cancelled', reason: 'test cleanup' },
+      cookies: staff
+    });
+    assert.equal(cancelled.status, 200);
+  });
+});
+
+
+/* -------------------------------------------------------------------------- */
+/* Owner-editable pricing                                                     */
+/* -------------------------------------------------------------------------- */
+describe('owner-editable pricing', { skip: up ? false : 'no server' }, () => {
+  test('one save updates the menu, delivery fee and new orders; old orders keep their snapshot', async () => {
+    const owner = await loginOwner();
+    const before = await call('GET', '/api/admin/pricing', { cookies: owner });
+    assert.equal(before.status, 200, JSON.stringify(before.data));
+    const classic = before.data.products.find(p => p.id === 'classic');
+    const kilimani = before.data.areas.find(a => a.name === 'Kilimani');
+    assert.ok(classic && kilimani, 'demo catalogue and Kilimani zone exist');
+
+    const oldOrder = await call('GET', '/api/admin/orders/PB-1041', { cookies: owner });
+    const oldItems = oldOrder.data.items.map(i => i.price * i.qty);
+    const oldTotal = oldOrder.data.raw.total;
+    const oldFee = oldOrder.data.raw.fee;
+
+    const nextPrice = classic.price - 100;
+    const nextFee = kilimani.fee + 50;
+
+    try {
+      const saved = await call('PUT', '/api/admin/pricing', {
+        body: {
+          prices: [{ id: 'classic', price: nextPrice }],
+          fees: [{ id: kilimani.id, fee: nextFee }]
+        },
+        cookies: owner
+      });
+      assert.equal(saved.status, 200, JSON.stringify(saved.data));
+      assert.ok(saved.data.changed.length >= 2);
+
+      // Storefront + checkout read the same rows.
+      const boot = await call('GET', '/api/bootstrap');
+      assert.equal(boot.data.products.find(p => p.id === 'classic').price, nextPrice);
+      assert.equal(boot.data.areas.find(a => a.name === 'Kilimani').fee, nextFee);
+
+      // The marketing copy is generated from those rows, not hardcoded.
+      const faq = await fetch(`${BASE}/faq`).then(r => r.text());
+      assert.ok(
+        faq.includes(saved.data.tokens.deliveryFrom),
+        'FAQ delivery copy follows the live cheapest fee'
+      );
+
+      // Landing-page pricing copy is generated from the live menu too.
+      const landing = await fetch(`${BASE}/cheese-sausages-kenya`).then(r => r.text());
+      assert.ok(
+        landing.includes(saved.data.tokens.priceRange),
+        `landing copy should show ${saved.data.tokens.priceRange}`
+      );
+
+      // A new order is priced with the new price and fee, server-side.
+      const placed = await call('POST', '/api/orders', {
+        body: {
+          items: [{ id: 'classic', qty: 1 }],
+          customer: {
+            name: 'Pricing Tester',
+            phone: '0722334455',
+            county: 'Nairobi',
+            area: 'Kilimani',
+            street: 'Price Street',
+            landmark: 'Near the price board'
+          }
+        }
+      });
+      assert.equal(placed.status, 200, JSON.stringify(placed.data));
+      const created = await call('GET', `/api/admin/orders/${placed.data.order.id}`, { cookies: owner });
+      assert.equal(created.data.items[0].price, nextPrice, 'new order records the new price');
+      assert.equal(created.data.raw.fee, nextFee, 'new order records the new fee');
+      assert.equal(created.data.raw.total, nextPrice + nextFee);
+
+      // The order placed before the change keeps its original numbers.
+      const after = await call('GET', '/api/admin/orders/PB-1041', { cookies: owner });
+      assert.deepEqual(after.data.items.map(i => i.price * i.qty), oldItems);
+      assert.equal(after.data.raw.total, oldTotal);
+      assert.equal(after.data.raw.fee, oldFee);
+
+      await call('POST', `/api/staff/orders/${placed.data.order.id}/status`, {
+        body: { status: 'cancelled', reason: 'pricing test cleanup' },
+        cookies: await loginStaff('1111', 's1')
+      });
+    } finally {
+      await call('PUT', '/api/admin/pricing', {
+        body: {
+          prices: [{ id: 'classic', price: classic.price }],
+          fees: [{ id: kilimani.id, fee: kilimani.fee }]
+        },
+        cookies: owner
+      });
+    }
+  });
+
+  test('pricing rejects nonsense instead of writing it', async () => {
+    const owner = await loginOwner();
+    const bad = await call('PUT', '/api/admin/pricing', {
+      body: { prices: [{ id: 'classic', price: 0 }] },
+      cookies: owner
+    });
+    assert.equal(bad.status, 400);
+    const missing = await call('PUT', '/api/admin/pricing', {
+      body: { prices: [{ id: 'not-a-real-pack', price: 100 }] },
+      cookies: owner
+    });
+    assert.equal(missing.status, 400);
+    const fee = await call('PUT', '/api/admin/pricing', {
+      body: { fees: [{ id: 999999, fee: 100 }] },
+      cookies: owner
+    });
+    assert.equal(fee.status, 400);
+  });
+
+  test('staff cannot read or write pricing', async () => {
+    const staff = await loginStaff('1111', 's1');
+    assert.equal((await call('GET', '/api/admin/pricing', { cookies: staff })).status, 401);
+    assert.equal(
+      (await call('PUT', '/api/admin/pricing', { body: { prices: [] }, cookies: staff })).status,
+      401
+    );
+  });
 });

@@ -40,7 +40,7 @@ open on the live storefront:
 | Seed file | `migrations/seeds/0002_demo_seed.sql` | `migrations/seeds/0002_prod_seed.sql` |
 | Demo bar & `/api/demo/reset` | Enabled | Stripped / returns `404` |
 | `/api/orders/:id/approve` | Enabled for pitch walkthrough | Returns `404` |
-| Default owner PIN `2540` | Enabled unless rotated | Disabled (requires `OWNER_PIN_HASH` or first-boot setup) |
+| Default administrator `admin` / `0000` | Enabled (demo only) | Enabled by migration `0007` — **change the password immediately** |
 | `assertSameOrigin()` | Permits local loopback / preview hosts | Enforces exact `Origin === request.origin` (`localhost` & `.e2b.app` rejected with `403`) |
 
 ### Deploying the Pitch / Demo Environment
@@ -83,10 +83,10 @@ npm run db:seed:prod
 
 # 3. Configure production secrets (never stored in git)
 openssl rand -base64 48 | npx wrangler pages secret put SESSION_SECRET --project-name perfectbite
-node tools/pin-hash.mjs 'YOUR_STRONG_6_DIGIT_PIN'
-#   → paste printed salt:sha256hex into:
-npx wrangler pages secret put OWNER_PIN_HASH --project-name perfectbite
 npx wrangler pages secret put PAYSTACK_SECRET_KEY --project-name perfectbite
+# Legacy owner PIN (optional — the account console does not need it)
+# node tools/pin-hash.mjs 'YOUR_STRONG_6_DIGIT_PIN'
+# npx wrangler pages secret put OWNER_PIN_HASH --project-name perfectbite
 # Optional instant search-engine ping key:
 npx wrangler pages secret put INDEXNOW_KEY --project-name perfectbite
 
@@ -95,12 +95,13 @@ npm test
 npm run deploy:prod
 ```
 
-> **First-boot PIN setup & rotation:** If `OWNER_PIN_HASH` is omitted on a brand-new
-> production database, `/admin` presents a one-time **Create Owner PIN** screen
-> (`POST /api/admin/setup`), storing the salted SHA-256 hash in D1's
-> `owner_credentials` table and locking `/api/admin/setup` (`403`) thereafter.
-> The owner can rotate their PIN at any time in **`/admin → Settings → Security`**
-> (`POST /api/admin/pin`), which immediately invalidates all prior owner cookies.
+> **First sign-in:** migration `0007` seeds the administrator account
+> **`admin` / `0000`**, so `/admin` works immediately on a fresh database. Sign in,
+> then go to **`/admin → Staff accounts → Reset password`** and replace `0000`
+> before you announce the shop. Resetting a password, disabling an account or
+> deleting it ends every open session for that account on the next request.
+> The legacy `OWNER_PIN_HASH` / `POST /api/admin/setup` flow still exists for
+> compatibility but the dashboards no longer use it.
 
 ---
 
@@ -131,7 +132,7 @@ npm run deploy:prod
 ### 3.2 End-to-End Live Payment Verification
 
 1. Place a real test order on `https://perfectbite.co.ke/order`.
-2. Sign in to `/staff` and advance the ticket `0 → 1 → 2 (Pack ready, pay now)`.
+2. Sign in to `/staff` with a staff account and move the ticket to `Ready — awaiting payment` (the server records the transition and the expected time).
 3. Open the customer tracker URL `/track/PB-xxxx?t=...` and tap **Pay with M-Pesa**.
 4. Confirm the Safaricom STK Push prompt arrives on the handset, enter M-Pesa PIN, and verify:
    - Tracker transitions to **`3 Payment confirmed`** within ~4 seconds and displays the M-Pesa receipt code.

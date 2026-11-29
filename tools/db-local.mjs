@@ -341,11 +341,11 @@ const counts =
     'SELECT (SELECT COUNT(*) FROM products) AS products, ' +
       '(SELECT COUNT(*) FROM areas) AS areas, ' +
       '(SELECT COUNT(*) FROM orders) AS orders, ' +
-      '(SELECT COUNT(*) FROM reviews) AS reviews, ' +
+      '(SELECT COUNT(*) FROM staff) AS staff, ' +
       '(SELECT COUNT(*) FROM settings) AS settings;',
   )[0] ?? {};
 
 console.log(
   `· local D1 ready → ${counts.products} products, ${counts.areas} areas, ` +
-    `${counts.orders} orders, ${counts.reviews} reviews, ${counts.settings} settings`,
+    `${counts.orders} orders, ${counts.staff} accounts, ${counts.settings} settings`,
 );

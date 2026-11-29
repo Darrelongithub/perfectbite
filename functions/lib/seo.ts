@@ -1,46 +1,21 @@
 /**
- * Server-rendered head + body copy for crawlers and for the first paint.
+ * Server-rendered head + body copy for public storefront routes.
  *
- * Why this exists
- * ---------------
- * The storefront is a client-rendered app: the shipped shell is 1.5 KB of
- * `<div id="app">` and the markup arrives from JavaScript. Googlebot will
- * eventually run the JS, but WhatsApp, Instagram, TikTok, Bing and Google's
- * first-pass crawler will not — they see an empty shell. For a shop whose whole
- * acquisition plan is "found in search, shared on WhatsApp", that is fatal.
- *
- * So every public page route is rendered here, at the edge, into complete HTML:
- * a real `<h1>`, real copy, canonical URL, Open Graph tags and JSON-LD. The
- * client bundle then boots on top of it, finds the same markup it would have
- * produced, and takes over without a flash. One source of truth for the words
- * (`src/seo-copy.js`), consumed by both the server renderer and the client
- * views, so the two can never drift.
- *
- * Everything private (/staff, /admin, /checkout, /track/*) is deliberately NOT
- * server-rendered: those pages get `noindex` and the bare shell.
+ * Every public page route (`/`, `/order`, `/product/:id`, `/about`, `/faq`,
+ * `/contact`) is rendered at the edge into complete HTML with a real `<h1>`,
+ * canonical URL, Open Graph tags and JSON-LD built from live D1 prices.
+ * Private routes (`/staff`, `/admin`, `/checkout`, `/track/*`) get `noindex`
+ * and the bare shell.
  */
-import type { Campaign, Env, ProductRow } from './types';
-import { getSettings, listAreas, listProducts, meatAvailability, toPublicProduct } from './catalog';
-import { CAMPAIGNS, isCampaign } from './bootstrap';
-import { embedUrl } from '../../src/track-analytics.js';
-import {
-  BRAND,
-  COMPARISON,
-  DEFAULT_FAQ,
-  LANDING_PAGES,
-  REVIEW_WALL_MAX,
-  type LandingKey,
-  type LandingPage
-} from '../../src/seo-copy.js';
-import { pricingTokens, resolveFaq, resolveLanding } from '../../src/pricing.js';
+import type { Env, ProductRow } from './types';
+import { getSettings, listAreas, listProducts, toPublicProduct } from './catalog';
+import { BRAND, COMPARISON, DEFAULT_FAQ } from '../../src/seo-copy.js';
+import { pricingTokens, resolveFaq } from '../../src/pricing.js';
 
-/* -------------------------------------------------------------------------- */
-/* Site constants                                                             */
-/* -------------------------------------------------------------------------- */
-
-/** Set SITE_URL in production (`wrangler pages secret`/vars) for absolute URLs. */
 export function siteUrl(env: Env, request?: Request): string {
-  const configured = String(env.SITE_URL ?? env.SITE_ORIGIN ?? '').trim().replace(/\/+$/, '');
+  const configured = String(env.SITE_URL ?? env.SITE_ORIGIN ?? '')
+    .trim()
+    .replace(/\/+$/, '');
   if (configured) return configured;
   if (request) {
     const u = new URL(request.url);
@@ -57,91 +32,22 @@ export function siteUrl(env: Env, request?: Request): string {
   return 'https://perfectbite.co.ke';
 }
 
-/**
- * Absolute asset URLs are required by Open Graph, Twitter cards and the Google
- * Merchant feed: a consumer validating the page has no origin to resolve
- * `/img/classic.jpg` against.
- */
 const absolute = (base: string, path: string): string =>
   /^https?:\/\//i.test(path) ? path : `${base}${path.startsWith('/') ? '' : '/'}${path}`;
-
-/* -------------------------------------------------------------------------- */
-/* Reviews                                                                    */
-/* -------------------------------------------------------------------------- */
-
-export interface PublicReview {
-  name: string;
-  rating: number;
-  body: string;
-  productId: string;
-  createdAt: number;
-}
-
-/**
- * Approved reviews only. This is the single choke point: if a review has not
- * been approved by the owner it cannot reach the storefront, the landing pages,
- * the JSON-LD or the aggregate rating.
- */
-export async function listPublicReviews(env: Env, limit = REVIEW_WALL_MAX): Promise<PublicReview[]> {
-  const { results } = await env.DB.prepare(
-    `SELECT name, rating, body, product_id, created_at
-       FROM reviews
-      WHERE approved = 1 AND trim(body) <> ''
-      ORDER BY created_at DESC
-      LIMIT ?`
-  )
-    .bind(limit)
-    .all<{ name: string; rating: number; body: string; product_id: string; created_at: number }>();
-
-  return (results ?? []).map(r => ({
-    name: r.name || 'A customer',
-    rating: r.rating,
-    body: r.body,
-    productId: r.product_id ?? '',
-    createdAt: r.created_at
-  }));
-}
-
-export interface RatingSummary {
-  count: number;
-  average: number;
-}
-
-export const summarise = (reviews: PublicReview[]): RatingSummary => {
-  if (!reviews.length) return { count: 0, average: 0 };
-  const average = reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length;
-  return { count: reviews.length, average: Math.round(average * 10) / 10 };
-};
-
-/**
- * A product's own rating. The site-wide summary must never be attached to one
- * flavour's Product schema: a Classic pack would then advertise the cheese
- * reviews, which is both misleading and against Google's review guidelines.
- * A review left without a product id counts towards the shop, not a pack.
- */
-export const summariseFor = (reviews: PublicReview[], productId: string): RatingSummary =>
-  summarise(reviews.filter(r => r.productId === productId));
 
 /* -------------------------------------------------------------------------- */
 /* JSON-LD                                                                    */
 /* -------------------------------------------------------------------------- */
 
-/**
- * `</script>` inside a string literal would terminate the tag early and let
- * page content inject markup. Escaping `<` as `\u003c` is the standard fix and
- * keeps the JSON valid.
- */
 export const jsonLdScript = (data: unknown): string =>
   `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`;
 
 export function localBusinessLd(
-  env: Env,
+  _env: Env,
   base: string,
   opts: {
     whatsapp?: string;
     areas?: string[];
-    ratings?: RatingSummary;
-    /** Derived from the live menu, never a hardcoded range. */
     priceRange?: string;
   } = {},
 ) {
@@ -157,7 +63,7 @@ export function localBusinessLd(
     image: absolute(base, '/img/classic.jpg'),
     logo: absolute(base, '/img/logo.png'),
     telephone: opts.whatsapp || undefined,
-    priceRange: opts.priceRange || `KES ${BRAND.currency}`, 
+    priceRange: opts.priceRange || `KES`,
     currenciesAccepted: 'KES',
     paymentAccepted: 'M-Pesa',
     servesCuisine: 'Kenyan, Nyama Choma, Sausages',
@@ -165,35 +71,25 @@ export function localBusinessLd(
       '@type': 'PostalAddress',
       addressLocality: 'Nairobi',
       addressRegion: 'Nairobi County',
-      addressCountry: 'KE'
+      addressCountry: 'KE',
     },
     geo: { '@type': 'GeoCoordinates', latitude: -1.2921, longitude: 36.8219 },
-    areaServed: (opts.areas ?? []).slice(0, 40).map(name => ({ '@type': 'Place', name: `${name}, Nairobi` })),
+    areaServed: (opts.areas ?? []).slice(0, 40).map((name) => ({
+      '@type': 'Place',
+      name: `${name}, Nairobi`,
+    })),
     openingHoursSpecification: {
       '@type': 'OpeningHoursSpecification',
       dayOfWeek: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
       opens: '09:00',
-      closes: '21:00'
+      closes: '21:00',
     },
     sameAs: sameAs.length ? sameAs : undefined,
-    ...(opts.ratings && opts.ratings.count > 0
-      ? {
-          aggregateRating: {
-            '@type': 'AggregateRating',
-            ratingValue: opts.ratings.average,
-            reviewCount: opts.ratings.count,
-            bestRating: 5,
-            worstRating: 1
-          }
-        }
-      : {})
   };
 }
 
-export function productLd(base: string, products: ProductRow[], reviews: PublicReview[]) {
-  return products.map(p => {
-    const ratings = summariseFor(reviews, p.id);
-    return {
+export function productLd(base: string, products: ProductRow[]) {
+  return products.map((p) => ({
     '@context': 'https://schema.org',
     '@type': 'Product',
     '@id': `${base}/product/${p.id}#product`,
@@ -210,23 +106,12 @@ export function productLd(base: string, products: ProductRow[], reviews: PublicR
       priceCurrency: 'KES',
       price: p.price,
       priceValidUntil: new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10),
-      availability: p.stock === 1 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+      availability:
+        p.stock === 1 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
       itemCondition: 'https://schema.org/NewCondition',
-      seller: { '@id': `${base}/#business` }
+      seller: { '@id': `${base}/#business` },
     },
-    ...(ratings.count > 0
-      ? {
-          aggregateRating: {
-            '@type': 'AggregateRating',
-            ratingValue: ratings.average,
-            reviewCount: ratings.count,
-            bestRating: 5,
-            worstRating: 1
-          }
-        }
-      : {})
-    };
-  });
+  }));
 }
 
 export const faqLd = (faq: readonly (readonly [string, string])[]) => ({
@@ -235,23 +120,12 @@ export const faqLd = (faq: readonly (readonly [string, string])[]) => ({
   mainEntity: faq.map(([q, a]) => ({
     '@type': 'Question',
     name: q,
-    acceptedAnswer: { '@type': 'Answer', text: a }
-  }))
-});
-
-export const breadcrumbLd = (base: string, trail: { name: string; path: string }[]) => ({
-  '@context': 'https://schema.org',
-  '@type': 'BreadcrumbList',
-  itemListElement: trail.map((t, i) => ({
-    '@type': 'ListItem',
-    position: i + 1,
-    name: t.name,
-    item: `${base}${t.path}`
-  }))
+    acceptedAnswer: { '@type': 'Answer', text: a },
+  })),
 });
 
 /* -------------------------------------------------------------------------- */
-/* Page metadata                                                              */
+/* Page metadata & route resolution                                           */
 /* -------------------------------------------------------------------------- */
 
 export interface PageMeta {
@@ -275,28 +149,20 @@ export const esc = (s: unknown): string =>
 
 export const ksh = (n: number): string => `KSh\u00A0${Number(n || 0).toLocaleString('en-KE')}`;
 
-/* -------------------------------------------------------------------------- */
-/* Route catalogue                                                            */
-/* -------------------------------------------------------------------------- */
-
 export const STATIC_PAGES = ['/', '/order', '/about', '/faq', '/contact'] as const;
 
-export const LANDING_KEYS = Object.keys(LANDING_PAGES) as LandingKey[];
-
-/** Paths that must never be indexed, never appear in a sitemap, never be cached. */
 export const isPrivatePath = (path: string): boolean =>
   /^\/(staff|admin|checkout|track)(\/|$)/.test(path) || path.startsWith('/api/');
 
-/**
- * Maps a public URL path onto either a landing page or a static page. Used by
- * the renderer, the sitemap and the tests so all three agree on what exists.
- */
-export function resolvePublicPage(pathname: string): { kind: 'landing'; key: LandingKey } | { kind: 'static'; path: string } | null {
+export function resolvePublicPage(pathname: string): { kind: 'static'; path: string } | null {
   const clean = pathname.replace(/\/+$/, '') || '/';
-  for (const key of LANDING_KEYS) {
-    if (key && `/${key}` === clean) return { kind: 'landing', key };
-  }
-  if (clean === '/' || clean === '/order' || clean === '/about' || clean === '/faq' || clean === '/contact') {
+  if (
+    clean === '/' ||
+    clean === '/order' ||
+    clean === '/about' ||
+    clean === '/faq' ||
+    clean === '/contact'
+  ) {
     return { kind: 'static', path: clean };
   }
   return null;
@@ -312,34 +178,26 @@ export interface RenderContext {
   products: ProductRow[];
   publicProducts: ReturnType<typeof toPublicProduct>[];
   areas: { name: string; fee: number; kind: string }[];
-  campaign: Campaign;
-  campaignHeadline: string;
-  campaignRibbon: string;
-  reviews: PublicReview[];
-  ratings: RatingSummary;
-  /** Which meats are live, so the waiting list matches the menu. */
-  meats: Record<string, boolean>;
   faq: readonly (readonly [string, string])[];
   whatsapp?: string;
-  videos: Record<string, string>;
-  /** Prices resolved from D1, for copy tokens and structured data. */
+  phone?: string;
   pricing: Record<string, string>;
   priceRange: string;
 }
 
-export async function buildContext(env: Env, base: string, faq = DEFAULT_FAQ): Promise<RenderContext> {
-  const [products, meats, areaRows, settings, reviews] = await Promise.all([
+export async function buildContext(
+  env: Env,
+  base: string,
+  faq = DEFAULT_FAQ,
+): Promise<RenderContext> {
+  const [products, areaRows, settings] = await Promise.all([
     listProducts(env),
-    meatAvailability(env),
     listAreas(env),
     getSettings(env),
-    listPublicReviews(env)
   ]);
 
-  const campaign: Campaign = isCampaign(settings.campaign) ? settings.campaign : 'standard';
-  const preset = CAMPAIGNS[campaign];
   const pricing = pricingTokens(products, areaRows);
-  const livePrices = products.map(p => p.price).filter(n => Number.isFinite(n) && n > 0);
+  const livePrices = products.map((p) => p.price).filter((n) => Number.isFinite(n) && n > 0);
   const priceRange = livePrices.length
     ? `KES ${Math.min(...livePrices).toLocaleString('en-KE')} – ${Math.max(...livePrices).toLocaleString('en-KE')}`
     : `KES`;
@@ -348,30 +206,16 @@ export async function buildContext(env: Env, base: string, faq = DEFAULT_FAQ): P
     env,
     base,
     products,
-    publicProducts: products.map(p => toPublicProduct(p, meats)),
-    areas: areaRows.map(a => ({ name: a.name, fee: a.fee, kind: a.kind })),
-    campaign,
-    campaignHeadline: settings.campaign_headline || preset.headline,
-    campaignRibbon: settings.campaign_ribbon?.trim() || preset.ribbon,
-    reviews,
-    ratings: summarise(reviews),
-    meats,
+    publicProducts: products.map((p) => toPublicProduct(p)),
+    areas: areaRows.map((a) => ({ name: a.name, fee: a.fee, kind: a.kind })),
     faq: resolveFaq(faq, pricing),
     whatsapp: settings.whatsapp || undefined,
-    videos: {
-      grill: settings['videos.grill'] ?? '',
-      pan: settings['videos.pan'] ?? '',
-      bake: settings['videos.bake'] ?? ''
-    },
+    phone: settings.phone || undefined,
     pricing,
-    priceRange
+    priceRange,
   };
 }
 
-/**
- * The `<head>` for a public page: everything a crawler or a social preview
- * needs, and nothing it does not.
- */
 export function head(ctx: RenderContext, meta: PageMeta): string {
   const canonical = meta.canonical ?? `${ctx.base}${meta.path === '/' ? '/' : meta.path}`;
   const ogImage = absolute(ctx.base, meta.ogImage ?? '/img/classic.jpg');
@@ -397,25 +241,18 @@ export function head(ctx: RenderContext, meta: PageMeta): string {
     `<meta name="twitter:description" content="${esc(meta.description)}">`,
     `<meta name="twitter:image" content="${esc(ogImage)}">`,
     '<meta name="theme-color" content="#1A0F0C">',
-    `<meta name="geo.region" content="KE-110">`,
-    `<meta name="geo.placename" content="Nairobi">`
+    '<meta name="geo.region" content="KE-110">',
+    '<meta name="geo.placename" content="Nairobi">',
   ];
   for (const block of meta.jsonLd ?? []) tags.push(jsonLdScript(block));
   return tags.join('\n');
 }
-
-/* ---------------------------------------------------------------- sections -- */
 
 const priceLine = (p: { price: number }) =>
   `<p class="price">${ksh(p.price)} <span class="muted">for 800&nbsp;g</span></p>`;
 
 function heroSection(ctx: RenderContext, meta: PageMeta) {
   const hero = ctx.publicProducts[0];
-  /*
-   * The class list mirrors what the client renders. Serving a different shape
-   * would make the page visibly jump the moment the bundle boots, and the
-   * client's hero is a mobile-first grid keyed off `.hero-top .hero-copy`.
-   */
   return `<section class="hero hero-top on-dark" id="top-hero">
   <div class="wrap">
     <div class="hero-copy">
@@ -433,7 +270,7 @@ function heroSection(ctx: RenderContext, meta: PageMeta) {
       </ul>
     </div>
     <div class="hero-shelf" aria-hidden="true">${ctx.publicProducts
-      .map(p => `<img src="${esc(p.img)}" alt="" width="640" height="480" loading="eager" decoding="async">`)
+      .map((p) => `<img src="${esc(p.img)}" alt="" width="640" height="480" loading="eager" decoding="async">`)
       .join('')}</div>
   </div>
 </section>`;
@@ -442,7 +279,7 @@ function heroSection(ctx: RenderContext, meta: PageMeta) {
 function comparisonSection() {
   const rows = COMPARISON.map(
     ([theirs, ours]) =>
-      `<tr><th scope="row">${esc(ours.label)}</th><td class="ours">${esc(ours.value)}</td><td class="theirs">${esc(theirs)}</td></tr>`
+      `<tr><th scope="row">${esc(ours.label)}</th><td class="ours">${esc(ours.value)}</td><td class="theirs">${esc(theirs)}</td></tr>`,
   ).join('');
   return `<section class="section wrap" id="difference" aria-labelledby="difference-h">
   <div class="head">
@@ -459,13 +296,19 @@ function comparisonSection() {
 </section>`;
 }
 
+function bestFor(id: string): string {
+  if (id === 'chilli') return 'Weekend choma, and anyone who likes heat';
+  if (id === 'cheese') return 'Hosting, and getting children to eat well';
+  return 'Breakfast fry-up, and the family staple';
+}
+
 function flavourSection(ctx: RenderContext) {
   return `<section class="wrap" id="packs" aria-labelledby="packs-h">
-  <div class="head"><h2 id="packs-h">Three flavours, one obsession</h2>
+  <div class="head"><h2 id="packs-h">Our fresh packs</h2>
   <p class="muted">Every pack is 800&nbsp;g of coarse-cut pork, made by hand in Nairobi.</p></div>
   ${ctx.publicProducts
     .map(
-      p => `<article class="flavour-card" id="flavour-${esc(p.id)}">
+      (p) => `<article class="flavour-card" id="flavour-${esc(p.id)}">
       <img src="${esc(p.img)}" alt="${esc(p.name)}" loading="lazy" width="640" height="480">
       <div>
         <h3>${esc(p.name)}</h3>
@@ -476,64 +319,14 @@ function flavourSection(ctx: RenderContext) {
           ${
             p.available
               ? `<button type="button" class="btn go" data-act="add" data-arg="${esc(p.id)}">Add to bag</button>`
-              : `<button type="button" class="btn" disabled>${p.soldOut ? 'Sold out today' : 'Coming soon'}</button>`
+              : `<button type="button" class="btn" disabled>Sold out today</button>`
           }
           <a class="btn line" href="/product/${esc(p.id)}">View pack</a>
         </div>
       </div>
-    </article>`
+    </article>`,
     )
     .join('')}
-  <p class="center"><a class="link" href="#choose">Not sure? Let us choose for you in two taps</a></p>
-</section>`;
-}
-
-function bestFor(id: string): string {
-  if (id === 'chilli') return 'Weekend choma, and anyone who likes heat';
-  if (id === 'cheese') return 'Hosting, and getting children to eat well';
-  return 'Breakfast fry-up, and the family staple';
-}
-
-function chooseSection(ctx: RenderContext) {
-  const p = ctx.publicProducts.find(x => x.id === 'classic') ?? ctx.publicProducts[0];
-  const whoOpts: [string, number][] = [
-    ['Just me, or two of us', 1],
-    ['A family of four', 2],
-    ['A crowd of six or more', 3]
-  ];
-  const heatOpts = ctx.publicProducts.map(x => [
-    x.id === 'chilli' ? 'Bring the chilli' : x.id === 'cheese' ? 'Make it cheesy' : 'Keep it classic',
-    x.id
-  ] as [string, string]);
-  return `<section class="section wrap" id="choose" aria-labelledby="choose-h">
-  <div class="chooser">
-    <div>
-      <h2 id="choose-h">Not sure what to get?</h2>
-      <p class="muted" style="margin-top:14px">Two taps and we’ll suggest your pack.</p>
-      <fieldset class="choices"><legend>Who are you feeding?</legend><div class="seg">${whoOpts
-        .map(
-          ([text, val]) =>
-            `<button type="button" data-act="who" data-arg="${val}" aria-pressed="${val === 2}">${esc(text)}</button>`
-        )
-        .join('')}</div></fieldset>
-      <fieldset class="choices"><legend>What flavour mood?</legend><div class="seg">${heatOpts
-        .map(
-          ([text, val]) =>
-            `<button type="button" data-act="heat" data-arg="${esc(val)}" aria-pressed="${val === p?.id}">${esc(text)}</button>`
-        )
-        .join('')}</div></fieldset>
-    </div>
-    <div class="verdict waves" aria-live="polite">
-      ${
-        p
-          ? `<img src="${esc(p.img)}" alt=""><h3>2 × ${esc(p.short)}</h3>
-             <p>2 packs of 800 g</p>
-             <p class="price">${ksh(p.price * 2)}</p>
-             ${p.available ? `<button type="button" class="btn go" data-act="pick" data-arg="${esc(p.id)}">Add to bag</button>` : '<p>Sold out today. Try another flavour.</p>'}`
-          : ''
-      }
-    </div>
-  </div>
 </section>`;
 }
 
@@ -555,55 +348,11 @@ function howSection() {
 </section>`;
 }
 
-function reviewsSection(ctx: RenderContext) {
-  if (!ctx.reviews.length) return '';
-  const cards = ctx.reviews
-    .map(
-      r => `<li class="review">
-      <p class="stars" aria-label="${r.rating} out of 5 stars">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</p>
-      <blockquote><p>${esc(r.body)}</p></blockquote>
-      <p class="by">${esc(r.name)} <span class="muted">· verified purchase</span></p>
-    </li>`
-    )
-    .join('');
-  return `<section class="section waves" id="reviews" aria-labelledby="reviews-h">
-  <div class="wrap">
-    <div class="head">
-      <h2 id="reviews-h">What people said after the first pack</h2>
-      <p class="muted">${ctx.ratings.average} out of 5 from ${ctx.ratings.count} verified ${plural(ctx.ratings.count, 'review')}. Only customers who received an order can leave one.</p>
-    </div>
-    <ul class="review-wall">${cards}</ul>
-  </div>
-</section>`;
-}
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-/**
- * The same clip block the browser renders. `embedUrl` is shared with the client
- * so the server and the client cannot disagree about what a pasted link is.
- */
-function cookClip(url: string | undefined, name: string): string {
-  if (!url) return `<span class="muted">Video coming soon</span>`;
-  const src = embedUrl(url);
-  if (!src) {
-    return `<a class="link" href="${esc(url)}" target="_blank" rel="noopener">Watch the ${esc(name.toLowerCase())} clip</a>`;
-  }
-  return `<details class="clip">
-      <summary>Watch the ${esc(name.toLowerCase())} clip</summary>
-      <div class="clip-frame">
-        <iframe src="${esc(src)}" title="${esc(name)} clip" loading="lazy" allowfullscreen
-          allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-          referrerpolicy="strict-origin-when-cross-origin"></iframe>
-      </div>
-    </details>`;
-}
-
-function cookingSection(ctx: RenderContext) {
-  const methods: [keyof RenderContext['videos'], string, string][] = [
-    ['grill', 'Grill', '6–8 min over medium coals, turning once. Best for choma.'],
-    ['pan', 'Pan-fry', '8 min in a dry pan on medium heat, turning every 2 minutes.'],
-    ['bake', 'Bake', '18 min at 200°C on a lined tray, turning once halfway.']
+function cookingSection() {
+  const methods: [string, string][] = [
+    ['Grill', '6–8 min over medium coals, turning once. Best for choma.'],
+    ['Pan-fry', '8 min in a dry pan on medium heat, turning every 2 minutes.'],
+    ['Bake', '18 min at 200°C on a lined tray, turning once halfway.'],
   ];
   return `<section class="section wrap" id="cooking" aria-labelledby="cooking-h">
   <div class="head">
@@ -613,91 +362,15 @@ function cookingSection(ctx: RenderContext) {
   <ol class="cook-steps">
     ${methods
       .map(
-        ([key, name, text]) => `<li>
+        ([name, text]) => `<li>
       <h3>${esc(name)}</h3>
       <p>${esc(text)}</p>
-      ${
-        cookClip(ctx.videos[key], name)
-      }
-    </li>`
+    </li>`,
       )
       .join('')}
   </ol>
   <p class="muted">Keep refrigerated and cook within 3 days, or freeze on the day it arrives and cook within 2 months.</p>
 </section>`;
-}
-
-/**
- * The "more meats" waiting list. It is rendered here — form, labels, options —
- * because this is the one place a visitor with no JavaScript can still leave a
- * phone number: the form posts to /api/leads natively, and the bundle upgrades
- * the submit to an in-page one when it boots.
- */
-function meatsSection(ctx: RenderContext) {
-  const soon = Object.keys(ctx.meats).filter(m => !ctx.meats[m]);
-  const live = Object.keys(ctx.meats).filter(m => ctx.meats[m]);
-  if (!Object.keys(ctx.meats).length) return '';
-  return `<section class="wrap" id="meats" aria-labelledby="meat-h" style="padding-bottom:var(--space)">
-  <ul class="meat-list">${Object.keys(ctx.meats)
-    .map(
-      m =>
-        `<li class="${ctx.meats[m] ? '' : 'soon'}"><b>${esc(m)}</b><span class="chip ${ctx.meats[m] ? 'ok' : ''}">${
-          ctx.meats[m] ? 'Available now' : 'Coming soon'
-        }</span></li>`
-    )
-    .join('')}</ul>
-  <form class="stack sticky" data-form="lead" method="post" action="/api/leads" novalidate>
-    <h2 id="meat-h">More meats are on the way</h2>
-    <p class="muted">Leave your phone number and we’ll message you when the next meat goes live.</p>
-    <div class="f"><label for="lead">Phone number for launch alerts</label>
-      <input id="lead" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="07XX XXX XXX">
-      <small class="muted">07XX XXX XXX</small>
-    </div>
-    <div class="f"><label for="lead-meat">Which meat?</label>
-      <select id="lead-meat" name="meat">${soon
-        .concat(['Any'])
-        .map(m => `<option value="${esc(m)}">${m === 'Any' ? 'Any of them' : esc(m)}</option>`)
-        .join('')}</select>
-    </div>
-    <button class="btn go">Notify me</button>
-    <p class="muted small">Only used to tell you when a new meat goes live. No spam, no account.</p>
-  </form>
-</section>`;
-}
-
-/**
- * The no-JS signup lands back on the page with ?notified=1. Confirming it in the
- * markup is the whole point of the booking-off: a visitor who submits a form
- * and sees nothing change assumes it failed, and submits again — or leaves.
- */
-function confirmedSignup(meta: MetaWithLanding): string {
-  const q = meta.query;
-  if (q?.get('notified') !== '1') return '';
-  const meat = String(q.get('meat') ?? '').slice(0, 20);
-  return `<div class="wrap"><p class="notice ok" role="status">
-    You’re on the list${meat ? ` for ${esc(meat)}` : ''}. We’ll message you the moment it goes live.
-  </p></div>`;
-}
-
-/** The referral block, with the same pitch the client sends. */
-function shareSection(base: string): string {
-  return `<section class="wrap" aria-labelledby="share-h" style="padding-bottom:var(--space)">
-  <h2 id="share-h">Know someone who hosts?</h2>
-  <p class="muted">Send them a pack. If they order, we will know it came from you.</p>
-  <p><a class="btn line" target="_blank" rel="noopener" href="${esc(whatsappShare(base))}">Share on WhatsApp</a></p>
-</section>`;
-}
-
-/**
- * wa.me link with the attribution tag built in, built on the server so it works
- * before the bundle loads. The URL must be absolute: `/?utm_source=…` means
- * nothing to a recipient in a chat, so the shared link would arrive dead.
- * Mirrors `shareUrl` in track-analytics.js.
- */
-function whatsappShare(base: string): string {
-  const text =
-    'Handmade 800g pork sausages, real meat and no filler, delivered across Nairobi the same day. You pay by M-Pesa only once your pack is packed — have a look:';
-  return `https://wa.me/?text=${encodeURIComponent(`${text} ${base}/?utm_source=whatsapp_share&utm_medium=referral`)}`;
 }
 
 function faqSection(ctx: RenderContext) {
@@ -716,71 +389,31 @@ function closingSection(ctx: RenderContext) {
   <p><a class="btn go big" href="/order" data-cta="order">Order Fresh Pack</a></p>
   <p class="muted">${
     ctx.areas.length
-      ? `Delivering to ${ctx.areas.filter(a => a.kind === 'rider').length} Nairobi estates from ${ksh(Math.min(...ctx.areas.map(a => a.fee)))}`
+      ? `Delivering to ${ctx.areas.filter((a) => a.kind === 'rider').length} Nairobi estates from ${ksh(Math.min(...ctx.areas.map((a) => a.fee)))}`
       : 'Nairobi delivery'
   } · Pickup Mtaani available</p>
 </section>`;
 }
 
-/* ------------------------------------------------------------- page bodies -- */
-
-/**
- * The `/` landing page. Full persuasive arc: desire, proof, objection handling,
- * then the ask.
- */
-export async function renderLanding(ctx: RenderContext, meta: MetaWithLanding): Promise<string> {
-  const landing = resolveLanding(meta.landing, ctx.pricing);
+export async function renderLanding(ctx: RenderContext, meta: PageMeta): Promise<string> {
   return [
     heroSection(ctx, meta),
-    confirmedSignup(meta),
-    campaignRibbon(ctx),
     comparisonSection(),
     flavourSection(ctx),
-    chooseSection(ctx),
-    landing
-      ? `<section class="section wrap" aria-labelledby="deep-h">
-          <p class="lede">${esc(landing.intro)}</p>
-          ${landing.sections
-            .map(
-              (sec: { h2: string; body: string }) => `<article class="deep">
-            <h2 id="deep-h">${esc(sec.h2)}</h2>
-            <p>${esc(sec.body)}</p>
-          </article>`
-            )
-            .join('')}
-        </section>`
-      : '',
     howSection(),
-    reviewsSection(ctx),
-    cookingSection(ctx),
-    meatsSection(ctx),
+    cookingSection(),
     faqSection(ctx),
     closingSection(ctx),
-    shareSection(ctx.base)
   ]
     .filter(Boolean)
     .join('\n');
 }
 
-function campaignRibbon(ctx: RenderContext): string {
-  if (!ctx.campaignRibbon && ctx.campaign === 'standard') return '';
-  if (!ctx.campaignHeadline && !ctx.campaignRibbon) return '';
-  return `<div class="ribbon campaign" role="note">
-    <strong>${esc(ctx.campaignHeadline)}</strong>
-    ${ctx.campaignRibbon ? `<span>${esc(ctx.campaignRibbon)}</span>` : ''}
-  </div>`;
-}
-
 const minFee = (ctx: RenderContext): number => {
-  const fees = ctx.areas.map(a => a.fee);
+  const fees = ctx.areas.map((a) => a.fee);
   return fees.length ? Math.min(...fees) : 0;
 };
 
-/** `/order` — the fast, zero-pitch grid for repeat buyers. */
-/**
- * How many buyer questions /order prints under the grid, and therefore how many
- * it may claim in FAQPage structured data. Shared with render.ts.
- */
 export const ORDER_FAQ_COUNT = 4;
 
 export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promise<string> {
@@ -788,7 +421,7 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
   <header><h1>${esc(meta.h1)}</h1><p class="muted">${esc(meta.description)}</p></header>
   <div class="order-grid">${ctx.publicProducts
     .map(
-      p => `<article class="order-card ${p.available ? '' : 'soldout'}">
+      (p) => `<article class="order-card ${p.available ? '' : 'soldout'}">
       <img src="${esc(p.img)}" alt="${esc(p.name)}" loading="lazy" width="480" height="360">
       <h2>${esc(p.name)}</h2>
       ${priceLine(p)}
@@ -803,9 +436,9 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
                </div>
                <button type="button" class="btn go" data-act="add-order" data-arg="${esc(p.id)}">Add to bag</button>
              </div>`
-          : `<button type="button" class="btn" disabled>${p.soldOut ? 'Sold out today' : 'Coming soon'}</button>`
+          : `<button type="button" class="btn" disabled>Sold out today</button>`
       }
-    </article>`
+    </article>`,
     )
     .join('')}</div>
   <p class="muted center">Nothing is charged now. We send the M-Pesa prompt when your pack is packed.</p>
@@ -816,21 +449,21 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
       <li><b>Pick your packs.</b> Every pack is 800&nbsp;g, roughly 8–10 thick sausages — enough for four people as a main, or six alongside a choma spread.</li>
       <li><b>Tell us where.</b> Choose your Nairobi estate and the delivery fee appears before you commit. Pickup Mtaani is the cheapest option if you are passing through town.</li>
       <li><b>We cook and pack it.</b> Most orders are packed within the hour, and your tracking link shows exactly which stage the kitchen is on.</li>
-      <li><b>You pay by M-Pesa, only when it is packed.</b> The prompt goes to your phone through Paystack. Enter your M-Pesa PIN and the rider is released. If the prompt expires, you can resend it from your tracking page.</li>
+      <li><b>You pay by M-Pesa, only when it is packed.</b> Enter your M-Pesa PIN when prompted and the rider is released.</li>
     </ol>
   </section>
 
   <section class="section" aria-labelledby="delivery-h">
     <h2 id="delivery-h">Delivery across Nairobi</h2>
     <p>Same-day delivery to estates across Nairobi, from ${ksh(minFee(ctx))}. ${
-      ctx.areas.filter(a => a.kind === 'pickup').length
+      ctx.areas.filter((a) => a.kind === 'pickup').length
         ? 'There is also a Pickup Mtaani point at a flat rate.'
         : ''
     } The exact fee for your estate is shown at checkout before you order, and never changes afterwards.</p>
     <p class="muted">Popular drop-offs: ${ctx.areas
       .slice(0, 8)
-      .map(a => esc(a.name))
-      .join(', ')} and ${Math.max(0, ctx.areas.length - 8)} more.</p>
+      .map((a) => esc(a.name))
+      .join(', ')}${ctx.areas.length > 8 ? ` and ${ctx.areas.length - 8} more` : ''}.</p>
   </section>
 
   <section class="section" aria-labelledby="order-faq-h">
@@ -843,7 +476,6 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
 </div>`;
 }
 
-/** Small static pages, server-rendered so they are indexable too. */
 export async function renderStaticPage(ctx: RenderContext, meta: PageMeta): Promise<string> {
   if (meta.path === '/about') {
     return `<div class="wrap page"><header><h1>${esc(meta.h1)}</h1></header>
@@ -873,31 +505,6 @@ export async function renderStaticPage(ctx: RenderContext, meta: PageMeta): Prom
   return '';
 }
 
-/* -------------------------------------------------------------------------- */
-/* Metadata table                                                             */
-/* -------------------------------------------------------------------------- */
-
-/** A PageMeta that also carries the landing copy (intro + deep sections). */
-export interface MetaWithLanding extends PageMeta {
-  landing?: LandingPage;
-  /** The request's query string, when the caller has one (for ?notified=1). */
-  query?: URLSearchParams;
-}
-
-export function landingMeta(key: LandingKey, base: string): MetaWithLanding {
-  const page = LANDING_PAGES[key];
-  return {
-    path: `/${key}`,
-    title: page.title,
-    description: page.description,
-    h1: page.h1,
-    canonical: `${base}/${key}`,
-    ogImage: page.ogImage ?? '/img/classic.jpg',
-    jsonLd: [],
-    landing: page
-  };
-}
-
 export function staticMeta(path: string, base: string): PageMeta {
   switch (path) {
     case '/':
@@ -907,31 +514,34 @@ export function staticMeta(path: string, base: string): PageMeta {
         description:
           'Small-batch pork sausages made by hand in Nairobi. Classic, Chilli Honey and Cheese. Pay by M-Pesa only when your pack is packed and ready.',
         h1: 'Handcrafted 800g Gourmet Sausages in Nairobi — Real Meat, Zero Filler',
-        canonical: `${base}/`
+        canonical: `${base}/`,
       };
     case '/order':
       return {
         path: '/order',
         title: 'Order sausages in Nairobi — Classic, Chilli Honey, Cheese',
-        description: 'Pick your flavours and quantities. Same-day delivery across Nairobi, or Pickup Mtaani.',
+        description:
+          'Pick your flavours and quantities. Same-day delivery across Nairobi, or Pickup Mtaani.',
         h1: 'Order your packs',
-        canonical: `${base}/order`
+        canonical: `${base}/order`,
       };
     case '/about':
       return {
         path: '/about',
         title: 'About Perfect Bite 254 — made by hand, fresh every day in Nairobi',
-        description: 'Our own spice mix, coarse-cut meat and no fillers. Made in small batches in Nairobi.',
+        description:
+          'Our own spice mix, coarse-cut meat and no fillers. Made in small batches in Nairobi.',
         h1: 'Made by hand, fresh every day',
-        canonical: `${base}/about`
+        canonical: `${base}/about`,
       };
     case '/faq':
       return {
         path: '/faq',
         title: 'Sausage delivery in Nairobi — your questions answered',
-        description: 'Pack weight, shelf life, delivery estates and fees, and how paying by M-Pesa when your pack is ready works.',
+        description:
+          'Pack weight, shelf life, delivery estates and fees, and how paying by M-Pesa when your pack is ready works.',
         h1: 'Questions, answered',
-        canonical: `${base}/faq`
+        canonical: `${base}/faq`,
       };
     case '/contact':
       return {
@@ -939,22 +549,33 @@ export function staticMeta(path: string, base: string): PageMeta {
         title: 'Talk to Perfect Bite 254 — WhatsApp and order tracking',
         description: 'Reach the kitchen on WhatsApp, or follow your order live.',
         h1: 'Talk to us',
-        canonical: `${base}/contact`
+        canonical: `${base}/contact`,
       };
     default:
-      return { path, title: BRAND.name, description: BRAND.tagline, h1: BRAND.name, canonical: `${base}${path}`, noindex: true };
+      return {
+        path,
+        title: BRAND.name,
+        description: BRAND.tagline,
+        h1: BRAND.name,
+        canonical: `${base}${path}`,
+        noindex: true,
+      };
   }
 }
 
-/** Every indexable public URL, for the sitemap and the SEO tests. */
-export function publicPaths(ctx: { products: ProductRow[] }): { path: string; priority: string; changefreq: string }[] {
+export function publicPaths(ctx: {
+  products: ProductRow[];
+}): { path: string; priority: string; changefreq: string }[] {
   return [
     { path: '/', priority: '1.0', changefreq: 'daily' },
     { path: '/order', priority: '0.9', changefreq: 'daily' },
-    ...LANDING_KEYS.map(k => ({ path: `/${k}`, priority: '0.9', changefreq: 'weekly' })),
-    ...ctx.products.map(p => ({ path: `/product/${p.id}`, priority: '0.8', changefreq: 'weekly' })),
+    ...ctx.products.map((p) => ({
+      path: `/product/${p.id}`,
+      priority: '0.8',
+      changefreq: 'weekly',
+    })),
     { path: '/faq', priority: '0.5', changefreq: 'monthly' },
     { path: '/about', priority: '0.5', changefreq: 'monthly' },
-    { path: '/contact', priority: '0.4', changefreq: 'monthly' }
+    { path: '/contact', priority: '0.4', changefreq: 'monthly' },
   ];
 }

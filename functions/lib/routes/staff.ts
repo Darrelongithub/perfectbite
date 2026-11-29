@@ -1,15 +1,11 @@
 /**
- * /api/staff/* — the order desk for signed-in staff (and admins).
+ * /api/staff/* — the operational order desk for signed-in staff.
  *
- * After the Owner/Staff redesign there is no kitchen role machine: every
- * signed-in member of staff can see the full order (customer, phone, items,
- * quantities, prices, total, address, instructions, times, status) and can set
- * any non-payment status by hand. What staff can NEVER do:
- *   • confirm a payment by hand unless the owner opened the manual M-Pesa
- *     fallback (`offline === '1'`),
- *   • dispatch an unpaid pack (→ 4 needs status 3 + a locked receipt),
- *   • read revenue, products, coupons, leads, M-Pesa credentials, or manage
- *     other staff accounts (those live behind /api/admin/* + requireOwner).
+ * Authentication uses `/api/auth/*`. Staff can view full order tickets and
+ * update non-payment statuses (`0`..`2`, and once paid `4`..`5`, or cancel
+ * unpaid). Staff can never confirm payment unless the owner explicitly enables
+ * manual M-Pesa receipt entry (`offline === '1'`), cannot dispatch unpaid
+ * orders, and cannot access admin settings, catalogue, pricing, or accounts.
  */
 import { ok, readJson, badRequest, forbidden, notFound, clientIp, assertSameOrigin } from '../http';
 import { group, type Handler } from '../route';
@@ -30,20 +26,7 @@ import {
   STAFF_STATUS_LABELS,
   ticketOrder,
 } from '../orders';
-import { enforce, clear, hit, LIMITS } from '../ratelimit';
-import {
-  COOKIE_STAFF,
-  clearCookie,
-  cookieOptions,
-  hashPin,
-  isDemo,
-  issueSession,
-  readSession,
-  requireStaff,
-  safeEqual,
-  sessionCookie,
-  staffFingerprint,
-} from '../crypto';
+import { requireStaff } from '../crypto';
 import { normalizePhone } from '../catalog';
 import type { OrderItemRow, OrderRow } from '../types';
 
@@ -61,8 +44,6 @@ async function itemsFor(
 ): Promise<Map<string, OrderItemRow[]>> {
   const map = new Map<string, OrderItemRow[]>();
   if (!ids.length) return map;
-  // D1 caps bound parameters per statement (100). Chunk the id list so a busy
-  // day with hundreds of tickets still loads in one board request.
   const CHUNK = 80;
   for (let i = 0; i < ids.length; i += CHUNK) {
     const chunk = ids.slice(i, i + CHUNK);
@@ -82,150 +63,7 @@ async function itemsFor(
 }
 
 /* -------------------------------------------------------------------------- */
-/* GET /api/staff/session — is there a live session?                          */
-/* -------------------------------------------------------------------------- */
-const session: Handler = async ({ env, request }) => {
-  const s = await readSession(env, COOKIE_STAFF, request);
-  if (!s || s.k !== 'staff') return ok({ signedIn: false }, { cacheSeconds: 0 });
-  const me = await requireStaff(env, request).catch(() => null);
-  if (!me) return ok({ signedIn: false }, { cacheSeconds: 0 });
-  return ok(
-    {
-      signedIn: true,
-      staff: { id: me.staffId, name: me.name, role: me.role, username: me.username, accountRole: me.accountRole },
-    },
-    { cacheSeconds: 0 },
-  );
-};
-
-/* -------------------------------------------------------------------------- */
-/* GET /api/staff/roster — names only, for the legacy PIN sign-in             */
-/* -------------------------------------------------------------------------- */
-const DEMO_PINS: Record<string, string> = { s1: '1111', s2: '2222', s3: '3333' };
-
-const roster: Handler = async ({ env }) => {
-  const { results } = await env.DB.prepare(
-    "SELECT id, name, role, COALESCE(username, id) AS username FROM staff WHERE active = 1 AND revoked = 0 AND COALESCE(account_role, 'staff') = 'staff' ORDER BY name",
-  ).all<{ id: string; name: string; role: string; username: string }>();
-  const demo = isDemo(env);
-  const staff = (results ?? []).map((s) =>
-    demo && DEMO_PINS[s.id] ? { ...s, demoPin: DEMO_PINS[s.id] } : s,
-  );
-  return ok({ staff }, { cacheSeconds: 0 });
-};
-
-/* -------------------------------------------------------------------------- */
-/* POST /api/staff/login  { username, password } | { staffId, pin }           */
-/* -------------------------------------------------------------------------- */
-const login: Handler = async ({ env, request }) => {
-  assertSameOrigin(request, env);
-  const ip = clientIp(request);
-  await enforce(
-    env,
-    `staff-pin:${ip}`,
-    LIMITS.staffPin.limit,
-    LIMITS.staffPin.window,
-    'Too many wrong sign-in attempts.',
-  );
-
-  const body = await readJson<{ staffId?: string; username?: string; pin?: string; password?: string }>(
-    request,
-  );
-  const rawId = String(body.staffId ?? body.username ?? '').trim();
-  const pin = String(body.pin ?? body.password ?? '').trim();
-  if (!rawId) throw badRequest('Enter your username.', { 's-who': 'Enter your username.' });
-  if (pin.length < 4) {
-    throw badRequest('Enter your password or 4-digit PIN.', { 's-pin': 'Enter your password.' });
-  }
-
-  const staffId = rawId.toLowerCase();
-  const row = await env.DB.prepare(
-    `SELECT id, name, role, pin_hash, pin_salt, active, revoked, session_epoch,
-            COALESCE(username, id) AS username, COALESCE(account_role, 'staff') AS account_role
-       FROM staff
-      WHERE lower(COALESCE(username, id)) = ? OR lower(id) = ? OR lower(name) = ?
-      ORDER BY CASE WHEN lower(COALESCE(username, id)) = ? THEN 0 ELSE 1 END
-      LIMIT 1`,
-  )
-    .bind(staffId, staffId, staffId, staffId)
-    .first<{
-      id: string;
-      name: string;
-      role: string;
-      pin_hash: string;
-      pin_salt: string;
-      active: number;
-      revoked: number;
-      session_epoch: number;
-      username: string;
-      account_role: string;
-    }>();
-
-  if (
-    !row ||
-    !row.active ||
-    row.revoked ||
-    !safeEqual(await hashPin(row.pin_salt, pin), row.pin_hash)
-  ) {
-    await audit(
-      env,
-      { type: 'system', name: 'system' },
-      'auth.staff.failed',
-      rawId.slice(0, 20),
-      '',
-      ip,
-    );
-    throw badRequest('Wrong username or password. Ask the owner to reset it.', {
-      's-pin': 'Wrong username or password.',
-    });
-  }
-  if (row.account_role === 'admin') {
-    throw forbidden('That is an administrator account. Sign in at the owner console.');
-  }
-
-  const prior = await hit(env, `staff-pin:${ip}`, LIMITS.staffPin.limit, LIMITS.staffPin.window);
-  if (prior.ok && prior.remaining >= LIMITS.staffPin.limit - 1) {
-    await clear(env, `staff-pin:${ip}`);
-  }
-  await env.DB.prepare('UPDATE staff SET last_login = ? WHERE id = ?')
-    .bind(Date.now(), row.id)
-    .run();
-  const token = await issueSession(env, {
-    k: 'staff',
-    id: row.id,
-    name: row.name,
-    role: row.role as never,
-    username: row.username,
-    accountRole: 'staff',
-    fp: await staffFingerprint(row),
-  });
-  await audit(env, { type: 'staff', name: row.name }, 'auth.staff.signin', row.id, row.username, ip);
-  return ok(
-    { staff: { id: row.id, name: row.name, role: row.role, username: row.username, accountRole: 'staff' } },
-    {
-      cacheSeconds: 0,
-      headers: { 'set-cookie': sessionCookie('staff', token, cookieOptions(request, env)) },
-    },
-  );
-};
-
-/* -------------------------------------------------------------------------- */
-/* POST /api/staff/logout                                                     */
-/* -------------------------------------------------------------------------- */
-const logout: Handler = async ({ env, request }) => {
-  assertSameOrigin(request, env);
-  const s = await readSession(env, COOKIE_STAFF, request);
-  if (s?.k === 'staff') {
-    await audit(env, { type: 'staff', name: s.name ?? 'Staff' }, 'auth.staff.signout');
-  }
-  return ok(
-    { message: 'Signed out.' },
-    { cacheSeconds: 0, headers: { 'set-cookie': clearCookie('staff', cookieOptions(request, env)) } },
-  );
-};
-
-/* -------------------------------------------------------------------------- */
-/* GET /api/staff/board?since=… — every order + counts, full tickets          */
+/* GET /api/staff/board?since=… — live, completed & cancelled tickets         */
 /* -------------------------------------------------------------------------- */
 const board: Handler = async ({ env, request, url }) => {
   const me = await requireStaff(env, request);
@@ -255,10 +93,18 @@ const board: Handler = async ({ env, request, url }) => {
   const live = liveRes.results ?? [];
   const completed = completedRes.results ?? [];
   const cancelled = cancelledRes.results ?? [];
-  const itemsByOrder = await itemsFor(env, [...live, ...completed, ...cancelled].map((o) => o.id));
+  const itemsByOrder = await itemsFor(
+    env,
+    [...live, ...completed, ...cancelled].map((o) => o.id),
+  );
 
   const shaped = [...live, ...completed, ...cancelled].map((o) => ({
-    ...ticketOrder(o, itemsByOrder.get(o.id) ?? [], nextAction(o, me.role), overdueInfo(o, settings, now)),
+    ...ticketOrder(
+      o,
+      itemsByOrder.get(o.id) ?? [],
+      nextAction(o, me.role),
+      overdueInfo(o, settings, now),
+    ),
     statusKey: o.cancelled_at ? 'cancelled' : (STAFF_STATUS_KEYS[o.status] ?? 'pending'),
   }));
   const byId = new Map(shaped.map((t) => [t.id, t]));
@@ -292,7 +138,6 @@ const board: Handler = async ({ env, request, url }) => {
       },
       settings: {
         expectedMinutes: settings.expectedMinutes,
-        overdueMinutes: settings.overdueMinutes,
       },
       statusOptions: [
         { key: 'pending', value: 0, label: 'Pending' },
@@ -307,7 +152,9 @@ const board: Handler = async ({ env, request, url }) => {
       statusHints: STAFF_STATUS_HINTS,
       offlinePayments: offlineRow?.value === '1',
       serverTime: now,
-      changed: [...live, ...completed, ...cancelled].filter((o) => o.updated_at > since).map((o) => o.id),
+      changed: [...live, ...completed, ...cancelled]
+        .filter((o) => o.updated_at > since)
+        .map((o) => o.id),
     },
     { cacheSeconds: 0 },
   );
@@ -329,7 +176,12 @@ const orderDetail: Handler = async ({ env, request, params }) => {
   return ok(
     {
       order: {
-        ...ticketOrder(found.order, found.items, nextAction(found.order, me.role), overdueInfo(found.order, settings)),
+        ...ticketOrder(
+          found.order,
+          found.items,
+          nextAction(found.order, me.role),
+          overdueInfo(found.order, settings),
+        ),
         statusKey: found.order.cancelled_at
           ? 'cancelled'
           : (STAFF_STATUS_KEYS[found.order.status] ?? 'pending'),
@@ -400,12 +252,18 @@ const setStatus: Handler = async ({ env, request, params }) => {
 
   const details = await loadOrder(env, id);
   const settings = await getOverdueSettings(env);
-  const label =
-    order.cancelled_at ? 'Cancelled' : (STAFF_STATUS_LABELS[order.status] ?? String(order.status));
+  const label = order.cancelled_at
+    ? 'Cancelled'
+    : (STAFF_STATUS_LABELS[order.status] ?? String(order.status));
   return ok(
     {
       order: {
-        ...ticketOrder(order, details?.items ?? [], nextAction(order, me.role), overdueInfo(order, settings)),
+        ...ticketOrder(
+          order,
+          details?.items ?? [],
+          nextAction(order, me.role),
+          overdueInfo(order, settings),
+        ),
         statusKey: order.cancelled_at
           ? 'cancelled'
           : (STAFF_STATUS_KEYS[order.status] ?? 'pending'),
@@ -418,7 +276,6 @@ const setStatus: Handler = async ({ env, request, params }) => {
 
 /* -------------------------------------------------------------------------- */
 /* POST /api/staff/orders/:id/advance  { to, riderName?, riderPhone? }        */
-/* Legacy one-step endpoint (kept for the old board link + tests).            */
 /* -------------------------------------------------------------------------- */
 const advance: Handler = async ({ env, request, params }) => {
   assertSameOrigin(request, env);
@@ -469,7 +326,12 @@ const advance: Handler = async ({ env, request, params }) => {
   const settings = await getOverdueSettings(env);
   return ok(
     {
-      order: ticketOrder(order, details?.items ?? [], nextAction(order, me.role), overdueInfo(order, settings)),
+      order: ticketOrder(
+        order,
+        details?.items ?? [],
+        nextAction(order, me.role),
+        overdueInfo(order, settings),
+      ),
       from,
       to,
       message: [STAFF_STATUS_LABELS[to], STAFF_STATUS_HINTS[to]].filter(Boolean).join(' · '),
@@ -479,7 +341,7 @@ const advance: Handler = async ({ env, request, params }) => {
 };
 
 /* -------------------------------------------------------------------------- */
-/* POST /api/staff/orders/:id/receipt   — OFFLINE fallback only               */
+/* POST /api/staff/orders/:id/receipt   — manual M-Pesa receipt when enabled  */
 /* -------------------------------------------------------------------------- */
 const offlineReceipt: Handler = async ({ env, request, params }) => {
   assertSameOrigin(request, env);
@@ -498,7 +360,7 @@ const offlineReceipt: Handler = async ({ env, request, params }) => {
       clientIp(request),
     );
     throw forbidden(
-      'Offline receipts are switched off. Ask the owner to turn them on in Settings.',
+      'Offline receipts are switched off. Ask the owner to turn them on in M-Pesa settings.',
     );
   }
 
@@ -518,10 +380,6 @@ const offlineReceipt: Handler = async ({ env, request, params }) => {
 };
 
 group('/api/staff', [
-  ['GET', '/session', session],
-  ['GET', '/roster', roster],
-  ['POST', '/login', login],
-  ['POST', '/logout', logout],
   ['GET', '/board', board],
   ['GET', '/orders/:id', orderDetail],
   ['POST', '/orders/:id/status', setStatus],

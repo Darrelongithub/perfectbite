@@ -8,16 +8,15 @@ run end-to-end from a phone.
 
 ---
 
-## Why this is not a brochure site
+## Core capabilities
 
-- **Built to be found.** Every public page (`/`, `/order`, `/product/:id`,
-  `/pork-sausages-nairobi`, `/cheese-sausages-kenya`, `/choma-packs-nairobi`,
-  `/about`, `/faq`, `/contact`) is server-rendered at the edge with real copy,
-  canonical URLs, Open Graph tags, and JSON-LD, alongside `/merchant-feed.xml`
-  and `/sitemap.xml`.
-- **Server-authoritative pricing.** Bag subtotals, Nairobi estate/Pickup Mtaani
-  fees, percentage and fixed-KSh coupons (`min_spend`, `max_uses`, `expires_at`)
-  are all computed in `functions/`. Client-supplied totals are ignored.
+- **Server-rendered storefront.** Every legitimate public page (`/`, `/order`,
+  `/product/:id`, `/about`, `/faq`, `/contact`) is server-rendered at the edge
+  with real copy, canonical URLs, Open Graph tags, and JSON-LD (`LocalBusiness`,
+  `Product`, `FAQPage`), alongside `/sitemap.xml` and `/robots.txt`.
+- **Server-authoritative pricing.** Bag subtotals and Nairobi estate / Pickup
+  Mtaani delivery fees are computed in `functions/` from D1. Client-supplied
+  totals are ignored.
 - **Money gates dispatch.** A pack cannot move from `2 Pack ready` to
   `4 Out for delivery` until Paystack M-Pesa (webhook or direct transaction
   verification) or an owner-verified M-Pesa receipt confirms `3 Payment confirmed`.
@@ -25,23 +24,20 @@ run end-to-end from a phone.
   triggers M-Pesa STK Push, handles Paystack OTP challenges, verifies payment
   directly if a webhook lags, and lets a buyer submit a manual M-Pesa receipt
   claim for owner verification if STK Push times out.
-- **Owner & Staff accounts (`/admin`, `/staff`).** One username + password/PIN
-  sign-in for both roles. The default administrator is `admin` / `0000` and is
-  seeded by migration `0007` (and re-created on login if missing). Admins get
-  the full console; staff get an order desk with full ticket detail and manual
-  status updates. Permissions are enforced in every API handler, not by hiding
-  buttons. Accounts can be created, renamed, reset, disabled and deleted;
-  sessions end instantly (`HttpOnly`, `SameSite=Strict`, session epoch).
-- **Owner-editable pricing.** Every chargeable number — `products.price`,
-  `areas.fee` (delivery + pickup) and coupon `pct`/`amount`/`min_spend` — is
-  edited in **`/admin/pricing`** and stored in D1. Checkout and order creation
-  recompute from those rows, while each placed order keeps the prices and fee
-  recorded at the time it was placed. Marketing copy and JSON-LD are generated
-  from the same rows, so the FAQ, landing pages and structured data cannot
-  advertise a stale price.
-- **Strict Demo vs Production isolation.** Separate `[env.demo]` (pitch mode,
-  `DEMO_MODE=true`, `0002_demo_seed.sql`) and `[env.production]` (`DEMO_MODE=false`,
-  clean `0002_prod_seed.sql`), guarded by `tools/preflight.mjs`.
+- **Unified Owner & Staff accounts (`/admin`, `/staff`).** Username + password
+  sign-in (`/api/auth/*`) for both roles. The default administrator (`admin` /
+  `0000`) is seeded by migration `0007` and should be rotated immediately in
+  production. Admins get the full operations console; staff get a dedicated
+  order desk. Role cookies (`pb_owner`, `pb_staff`) are strictly isolated in
+  every API handler, and password resets or account disables revoke active
+  sessions immediately via `session_epoch`.
+- **Single-source pricing & settings.** Menu prices and delivery/pickup zone
+  fees live in **`/admin/pricing`**; order turnaround target (`expectedMinutes`),
+  contact channels, manual receipt toggle, and JSON backup live in
+  **`/admin/settings`**. Historical orders retain their exact snapshot prices.
+- **Strict `'self'` Content-Security-Policy.** Static `public/_headers` and
+  Pages Functions SSR emit the exact same strict first-party CSP with zero
+  third-party ad/pixel or iframe origins, verified by `tools/preflight.mjs`.
 
 ---
 
@@ -61,64 +57,60 @@ npm install
 # Local clean production-seed DB:
 npm run db:local
 
-# OR local pitch/demo DB (sample orders PB-1033..PB-1042 + sample reviews):
-npm run db:demo
-
 # Build & serve locally on http://localhost:8788
 npm run preview
 ```
 
 | Route | Purpose |
 | --- | --- |
-| `/` | Server-rendered sales page with interactive 3-pack wheel & flavour chooser |
+| `/` | Server-rendered homepage with interactive 3-pack wheel, comparison table, cooking guide & FAQ |
 | `/order` | Fast repeat-buyer menu with per-pack quantity controls |
-| `/checkout` | Checkout across 25 Nairobi zones + Pickup Mtaani + coupons |
-| `/track/PB-1042?t=demo-token-1042` | Live order tracker (when seeded with `npm run db:demo`) |
-| `/staff` | Staff order desk — sign in with any staff account (`cook` / `1111`, `packer` / `2222`, `dispatch` / `3333` in the demo seed) |
-| `/admin` | Admin console — sign in with an administrator account (`admin` / `0000` by default; change it immediately in production) |
-| `/admin/pricing` | Central pricing: menu prices, delivery & pickup fees, and discount values |
+| `/product/:id` | Server-rendered product detail page |
+| `/checkout` | Streamlined checkout across 25 Nairobi zones + Pickup Mtaani |
+| `/track` | Order lookup & live M-Pesa payment / delivery tracker |
+| `/staff` | Staff order desk (`pb_staff` session) |
+| `/admin` | Owner operations console: Today, Orders, Menu, Pricing & delivery, Team, M-Pesa, Audit, Settings |
 
-Run the full verification suite (build, TypeScript check, 5 live server suites
-plus isolated `ENVIRONMENT=production` smoke audit):
+Run the full verification suite:
 
 ```bash
 npm test
+npm run test:prod
 ```
 
-Full deployment, environment separation, M-Pesa onboarding, failure/refund
-runbooks, and D1 backup/recovery procedures live in **[OPERATIONS.md](./OPERATIONS.md)**.
+Full deployment, M-Pesa onboarding, failure/refund runbooks, and D1
+backup/recovery procedures live in **[OPERATIONS.md](./OPERATIONS.md)**.
 
 ---
 
 ## Repository layout
 
 ```
-src/                        storefront & portals (vanilla ES modules, ~149 KB bundled)
+src/                        storefront & portals (vanilla ES modules)
   main.js                   boot, session hydration, routing, actions & form handlers
   views/                    chrome, marketing, home, shop, track, staff, admin
   app.css                   design system & responsive layout
-  geo.js                    47 counties, 290 constituencies
+  pricing.js                live pricing tokens shared by SSR and client
   api.js store.js router.js API client, reactive store, clean URLs & legacy hash map
   seo-copy.js               shared copy imported by both Cloudflare Worker and browser
-  track-analytics.js        UTM attribution, GA4 / Meta / TikTok pixels, verified Purchase dedupe
 
 functions/                  Cloudflare Pages Functions backend (TypeScript)
-  [[path]].ts               edge entry: /api/*, feeds, SSR public pages, noindex private shells
-  lib/http.ts               CSP & security headers, strict assertSameOrigin(), JSON helpers
-  lib/orders.ts             order state machine, coupons v2, claims, cancellations, refunds
-  lib/crypto.ts             HMAC sessions, salted PINs, D1 owner credential setup & rotation
+  [[path]].ts               edge entry: /api/*, /sitemap.xml, SSR public pages, noindex private shells
+  lib/http.ts               strict 'self' CSP & security headers, assertSameOrigin(), JSON helpers
+  lib/orders.ts             order state machine, receipt claims, cancellations, refunds
+  lib/crypto.ts             HMAC sessions, salted PBKDF2/SHA-256 credentials, session_epoch checks
   lib/paystack.ts           M-Pesa STK charge, OTP submit, verify, refund & HMAC-SHA512 webhook
   lib/ratelimit.ts          D1 fixed-window rate limits
-  lib/seo.ts render.ts      edge SSR HTML, JSON-LD, sitemap & Google Merchant feed
-  lib/routes/               public, track, staff, admin, media
+  lib/seo.ts render.ts      edge SSR HTML, JSON-LD & sitemap.xml
+  lib/routes/               auth, public, track, staff, admin, media
 
 migrations/
-  0001_init.sql .. 0006_production_features.sql   idempotent D1 schema migrations
-  seeds/0002_prod_seed.sql                        clean production catalog (0 orders, 0 reviews)
-  seeds/0002_demo_seed.sql                        pitch demo dataset (sample orders & reviews)
+  0001_init.sql .. 0007_owner_staff_accounts.sql   non-destructive D1 schema migrations
+  seeds/0002_prod_seed.sql                         clean production catalog (0 orders)
+  seeds/0002_demo_seed.sql                         local test fixture dataset
 
 public/                     fonts, images, _headers (CSP), _redirects, robots.txt
-tools/                      build, db-local, db-backup, preflight, pin-hash, test, test-production
+tools/                      build, db-local, db-backup, preflight, test, test-production
 tests/                      api, seo, ui-render, production-readiness, audit
 ```
 
@@ -128,14 +120,11 @@ tests/                      api, seo, ui-render, production-readiness, audit
 
 | Invariant | Verified in |
 | --- | --- |
-| Prices, delivery fees, and `pct`/`fixed` coupons are computed server-side | `tests/api.test.mjs`, `tests/production-readiness.test.mjs` |
-| Unpaid checkout fires `order_placed`; `purchase` fires once only after verified payment | `tests/production-readiness.test.mjs` |
-| Static `_headers` and SSR responses emit the exact same scoped `Content-Security-Policy` | `tests/production-readiness.test.mjs`, `tools/preflight.mjs` |
+| Product prices and delivery fees are computed exclusively server-side | `tests/api.test.mjs`, `tests/audit.test.mjs` |
+| Static `_headers` and SSR responses emit the exact same strict `'self'` `Content-Security-Policy` | `tests/production-readiness.test.mjs`, `tools/preflight.mjs` |
 | `assertSameOrigin()` enforces exact origin in production (rejects `localhost` & `.e2b.app`) | `tools/test-production.mjs` |
-| Demo endpoints (`/api/demo/reset`, `/api/orders/:id/approve`) return `404` outside demo mode | `tools/test-production.mjs` |
 | `2 → 4` dispatch is blocked until verified payment (`2 → 3`); claimed receipts require owner check | `tests/api.test.mjs`, `tests/production-readiness.test.mjs` |
-| Unpaid cancellation restores coupon usage; refunds adjust net revenue | `tests/production-readiness.test.mjs` |
-| Owner & staff password reset, disable or delete immediately invalidates existing session cookies | `tests/audit.test.mjs`, `tests/api.test.mjs` |
-| Staff cannot reach any `/api/admin/*` endpoint (pricing, staff, M-Pesa, settings) | `tests/api.test.mjs`, `tests/audit.test.mjs` |
-| A pricing save updates bootstrap/checkout/new orders, while old orders keep their recorded prices and fee | `tests/api.test.mjs` |
-| FAQ and landing-page pricing copy plus `priceRange` JSON-LD follow the live D1 rows | `tests/api.test.mjs`, `tests/seo.test.mjs` |
+| Refunds deduct from net paid revenue and appear on tracker + admin | `tests/production-readiness.test.mjs` |
+| Owner & staff password reset, disable or delete immediately invalidates existing session cookies | `tests/audit.test.mjs`, `tests/api.test.mjs`, `tools/test-production.mjs` |
+| Staff (`pb_staff`) cannot reach any `/api/admin/*` endpoint, and owner (`pb_owner`) is isolated from `/api/staff/*` | `tests/api.test.mjs`, `tests/audit.test.mjs` |
+| Central pricing save updates bootstrap/checkout/new orders while preserving historical order snapshots | `tests/api.test.mjs` |

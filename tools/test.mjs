@@ -3,11 +3,8 @@
  * One test entry point: `npm test`.
  *
  * Brings up a throwaway `wrangler pages dev` on a free port, resets the local
- * D1 to the demo seed, runs every suite in order against it, and always shuts
- * the server down. Because the API suite deliberately writes (orders, staff,
- * receipts, settings) and the UI suite asserts on the pristine demo data, each
- * suite gets its own freshly seeded database: the suites must never depend on
- * the order they happen to run in.
+ * D1 to the fixture seed before each suite, runs every suite in order against
+ * it, and always shuts the server down.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
@@ -20,11 +17,8 @@ const devVarsPath = join(root, '.dev.vars');
 const hadDevVars = existsSync(devVarsPath);
 const originalDevVars = hadDevVars ? readFileSync(devVarsPath) : null;
 const testSecrets = {
-  ENVIRONMENT: 'demo',
-  DEMO_MODE: 'true',
+  ENVIRONMENT: 'preview',
   SESSION_SECRET: 'perfectbite-test-session-secret-only',
-  OWNER_PIN_HASH: '',
-  OWNER_PIN: '2540',
   PAYSTACK_SECRET_KEY: 'sk_test_perfectbite_local_only'
 };
 writeFileSync(devVarsPath, Object.entries(testSecrets).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
@@ -79,7 +73,12 @@ console.log(`▸ starting wrangler pages dev on ${port}`);
 const server = spawn('npx', ['wrangler', 'pages', 'dev', 'dist', '--port', String(port), '--ip', '127.0.0.1'], {
   cwd: root,
   stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, DEMO_MODE: 'true', SESSION_SECRET: testSecrets.SESSION_SECRET, PAYSTACK_SECRET_KEY: testSecrets.PAYSTACK_SECRET_KEY },
+  env: {
+    ...process.env,
+    ENVIRONMENT: testSecrets.ENVIRONMENT,
+    SESSION_SECRET: testSecrets.SESSION_SECRET,
+    PAYSTACK_SECRET_KEY: testSecrets.PAYSTACK_SECRET_KEY
+  },
   detached: process.platform !== 'win32',
   shell: process.platform === 'win32'
 });
@@ -91,8 +90,6 @@ let stopped = false;
 const stop = () => {
   if (stopped) return;
   stopped = true;
-  // SIGTERM to the npx wrapper can leave the real wrangler/esbuild children
-  // alive, and they keep Node's event loop open after the suites finish.
   try {
     process.kill(-server.pid, 'SIGTERM');
   } catch {
@@ -119,11 +116,11 @@ if (!(await waitForServer(port))) {
 /* ------------------------------------------------------------------ suites --- */
 const suites = [
   { name: 'api (contract, security, money)', file: 'tests/api.test.mjs' },
-  { name: 'seo (rendering, feeds, attribution)', file: 'tests/seo.test.mjs' },
+  { name: 'seo (rendering, sitemap, structured data)', file: 'tests/seo.test.mjs' },
   { name: 'ui (rendered DOM, every route)', file: 'tests/ui-render.test.mjs' },
-  { name: 'production readiness (CSP, analytics, coupons, lifecycle)', file: 'tests/production-readiness.test.mjs' },
+  { name: 'production readiness (CSP, validation, lifecycle)', file: 'tests/production-readiness.test.mjs' },
   // Last: it deliberately exhausts rate limits, toggles settings and stock,
-  // rotates PINs and writes hostile rows, which would break a later suite.
+  // rotates passwords and writes hostile rows, which would affect a later suite.
   { name: 'audit (attack surface, regressions)', file: 'tests/audit.test.mjs' }
 ];
 
@@ -140,7 +137,7 @@ for (const suite of suites) {
 
   console.log(`\n▸ ${suite.name}`);
   const res = run(process.execPath, ['--test', '--test-force-exit', suite.file], {
-    env: { ...process.env, PB_BASE: base, DEMO_MODE: 'true', PAYSTACK_SECRET_KEY_TEST: testSecrets.PAYSTACK_SECRET_KEY }
+    env: { ...process.env, PB_BASE: base, PAYSTACK_SECRET_KEY_TEST: testSecrets.PAYSTACK_SECRET_KEY }
   });
   if (res.status !== 0) {
     failed++;
@@ -151,5 +148,4 @@ for (const suite of suites) {
 stop();
 if (failed) fatal(`${failed} suite(s) failed`);
 console.log('\n✓ all suites passed');
-// Detached children can hold the loop open; the result is already known.
 process.exit(0);

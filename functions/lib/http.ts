@@ -31,24 +31,18 @@ export const conflict = (message: string, fields?: Record<string, string>) =>
 export const tooMany = (message: string) => new ApiError(429, message, 'rate_limited');
 
 /**
- * Narrowly-scoped Content Security Policy shared between `public/_headers` and
- * edge-rendered HTML responses in `functions/[[path]].ts`:
- *  - Scripts: `'self'` + optional GA4 (`googletagmanager.com`), Meta Pixel
- *    (`connect.facebook.net`), and TikTok Pixel (`analytics.tiktok.com`).
- *    No `'unsafe-inline'` or `'unsafe-eval'`.
- *  - Connections / beacons: `'self'` + GA4, Meta, and TikTok measurement endpoints.
- *  - Embedded cooking clips: YouTube (`youtube-nocookie.com`, `youtube.com`),
- *    TikTok (`www.tiktok.com`), and Instagram (`www.instagram.com`).
+ * Strict first-party Content Security Policy shared between `public/_headers`
+ * and edge-rendered HTML responses in `functions/[[path]].ts`.
  */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "object-src 'none'",
-  "script-src 'self' https://www.googletagmanager.com https://connect.facebook.net https://analytics.tiktok.com",
+  "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://www.google-analytics.com https://www.facebook.com https://analytics.tiktok.com",
+  "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' https://www.google-analytics.com https://region1.google-analytics.com https://analytics.google.com https://www.facebook.com https://analytics.tiktok.com",
-  "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com https://www.tiktok.com https://www.instagram.com",
+  "connect-src 'self'",
+  "frame-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -138,7 +132,6 @@ export function fail(err: unknown): Response {
   );
 }
 
-/** Sliding alias so handlers read cleanly. */
 export const handle = fail;
 
 export async function readJson<T>(request: Request): Promise<T> {
@@ -159,17 +152,17 @@ export async function readJson<T>(request: Request): Promise<T> {
 }
 
 function isLoopbackHost(hostname: string): boolean {
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '0.0.0.0';
+  return (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '[::1]' ||
+    hostname === '0.0.0.0'
+  );
 }
 
 /**
  * CSRF protection on top of SameSite cookies: state-changing requests with an
  * `Origin` header must match the exact request origin.
- *
- * In explicitly gated local development (`ENVIRONMENT === 'development'` bound
- * to a loopback socket behind a dev reverse proxy), `x-forwarded-host` is also
- * checked so local preview tunnels work without opening any wildcard or
- * localhost bypass in production.
  */
 export function assertSameOrigin(
   request: Request,
@@ -178,49 +171,33 @@ export function assertSameOrigin(
   const origin = request.headers.get('origin');
   if (!origin) return;
 
-  let reqUrl: URL;
   let originUrl: URL;
   try {
-    reqUrl = new URL(request.url);
     originUrl = new URL(origin);
   } catch {
-    throw forbidden('Bad origin.');
+    throw forbidden('Cross-site request blocked.');
   }
 
-  const configuredSite = String(env?.SITE_URL || env?.SITE_ORIGIN || '').trim();
-  if (configuredSite) {
-    try {
-      const siteOrigin = new URL(configuredSite).origin;
-      if (originUrl.origin === siteOrigin) return;
-    } catch {
-      /* ignore malformed SITE_URL and fall back to request origin */
-    }
-  }
-
-  // Exact origin match (protocol + host + port)
+  const reqUrl = new URL(request.url);
   if (originUrl.origin === reqUrl.origin) return;
 
-  // Dev-origin exceptions (loopback & sandbox preview proxy) are strictly gated
-  // to non-production local/demo preview modes.
-  const envMode = String(env?.ENVIRONMENT ?? '').trim().toLowerCase();
-  const isNonProdDev =
-    (envMode === 'development' || envMode === 'demo') &&
-    (isLoopbackHost(reqUrl.hostname) || reqUrl.hostname.endsWith('.e2b.app'));
-  if (isNonProdDev) {
-    if (
-      originUrl.host === reqUrl.host ||
-      isLoopbackHost(originUrl.hostname) ||
-      originUrl.hostname.endsWith('.e2b.app')
-    ) {
-      return;
+  const isProd = String(env?.ENVIRONMENT ?? '').trim().toLowerCase() === 'production';
+  const configuredSite = String(env?.SITE_URL ?? env?.SITE_ORIGIN ?? '')
+    .trim()
+    .replace(/\/+$/, '');
+  if (configuredSite) {
+    try {
+      if (originUrl.origin === new URL(configuredSite).origin) return;
+    } catch {
+      /* ignore malformed SITE_URL */
     }
-    const fwdHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+  }
+
+  if (!isProd && isLoopbackHost(reqUrl.hostname)) {
+    const fwdHost = (request.headers.get('x-forwarded-host') ?? '').split(',')[0]?.trim();
     const fwdProto =
-      request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() ||
-      originUrl.protocol.replace(':', '');
-    if (fwdHost && originUrl.origin === `${fwdProto}://${fwdHost}`) {
-      return;
-    }
+      (request.headers.get('x-forwarded-proto') ?? '').split(',')[0]?.trim() || originUrl.protocol.replace(':', '');
+    if (fwdHost && `${fwdProto}://${fwdHost}` === originUrl.origin) return;
   }
 
   throw forbidden('Cross-site request blocked.');
@@ -228,8 +205,8 @@ export function assertSameOrigin(
 
 export function clientIp(request: Request): string {
   return (
-    request.headers.get('cf-connecting-ip') ??
-    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-    'unknown'
+    request.headers.get('cf-connecting-ip') ||
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+    '0.0.0.0'
   );
 }

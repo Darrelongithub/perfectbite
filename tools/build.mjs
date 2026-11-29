@@ -4,14 +4,9 @@
  *
  *   node tools/build.mjs            one-shot production build
  *   node tools/build.mjs --watch    rebuild on change (used by `npm run dev`)
- *
- * The shell HTML stays tiny: markup + hashed CSS/JS references only. Fonts and
- * images live in /fonts and /img and are served with immutable caching headers
- * from public/_headers.
  */
 import { build, context } from 'esbuild';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
@@ -23,8 +18,6 @@ const dist = join(root, 'dist');
 const watch = process.argv.includes('--watch');
 const PORT = Number(process.env.PORT ?? 8789);
 
-const read = p => readFileSync(join(root, p), 'utf8');
-const hash = s => createHash('sha256').update(s).digest('hex').slice(0, 10);
 const kb = n => `${(n / 1024).toFixed(1)} KB`;
 
 /* -------------------------------------------------------------------------- */
@@ -32,19 +25,15 @@ const kb = n => `${(n / 1024).toFixed(1)} KB`;
 /* -------------------------------------------------------------------------- */
 function shell(css, js) {
   return `<!doctype html>
-<html lang="en" data-campaign="standard">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#5C1F1A">
 <!--
-  This is the app shell: the shared head and the empty containers that the
-  client bundle fills. Public page routes never ship it raw — the edge renderer
-  (functions/lib/render.ts) replaces the metadata and the content of the main
-  container with the real page, so crawlers get finished HTML.
-  Private routes (/staff, /admin, /checkout, /track/*) do ship it raw, which is
-  why they are noindex: their content belongs to one logged-in session and must
-  never be cached at the edge or listed in a search result.
+  App shell: public page routes have their <head> metadata and <main> content
+  rendered at the edge (functions/lib/render.ts). Private routes (/staff,
+  /admin, /checkout, /track/*) ship this shell directly with noindex + no-store.
 -->
 <meta name="description" content="Small-batch pork sausages, made fresh in Nairobi. Order online, pay by M-Pesa when your pack is ready.">
 <title>Perfect Bite 254 · Fresh sausages in Nairobi</title>
@@ -61,8 +50,6 @@ function shell(css, js) {
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<div class="demo-bar" id="demoBar" hidden></div>
-<div class="banner" id="banner" hidden></div>
 <header class="top" id="top"></header>
 <main id="main" tabindex="-1"></main>
 <footer class="foot" id="foot"></footer>
@@ -86,7 +73,6 @@ const options = {
   minify: !watch,
   sourcemap: watch ? 'inline' : false,
   legalComments: 'none',
-  // /fonts and /img are served from public/ at runtime, never bundled.
   external: ['/fonts/*', '/img/*'],
   write: false,
   loader: { '.woff2': 'file', '.jpg': 'file', '.png': 'file', '.svg': 'file' },
@@ -112,7 +98,6 @@ async function emit(result) {
     if (base.startsWith('app') && base.endsWith('.js')) jsName = base;
   }
 
-  // public/ → dist/ (fonts, img, _redirects, _headers, manifest)
   if (existsSync(join(root, 'public'))) {
     cpSync(join(root, 'public'), dist, { recursive: true });
   }
@@ -120,17 +105,6 @@ async function emit(result) {
   const html = shell(cssName, jsName);
   writeFileSync(join(dist, 'index.html'), html);
 
-  /**
-   * Cloudflare Pages normalises trailing slashes before matching _redirects,
-   * which makes an explicit `/shop → 200` rule fight its own 308. The reliable
-   * answer is to ship a real file per top-level route, exactly as a static host
-   * expects. Deep links (/product/:id, /track/:id, /admin/:tab) are handled by
-   * the three catch-all rules in public/_redirects.
-   */
-  // `<route>.html` is what Pages' auto trailing-slash handling serves for
-  // `/route` and `/route/`. Deep links (/product/:id, /track/:id, /admin/:tab)
-  // fall through to the SPA rule in public/_redirects, which is why NO real
-  // single-segment directory exists for product, track or admin.
   for (const route of ['order', 'shop', 'checkout', 'staff', 'admin', 'about', 'faq', 'contact']) {
     writeFileSync(join(dist, `${route}.html`), html);
   }
@@ -151,7 +125,7 @@ async function emit(result) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Static dev server (only used by --watch; production is Pages)               */
+/* Static dev server (only used by --watch; production is Pages)              */
 /* -------------------------------------------------------------------------- */
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -167,7 +141,6 @@ const MIME = {
 function devServer(apiPort) {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    // Proxy /api to wrangler so preview is a single origin.
     if (url.pathname.startsWith('/api/')) {
       try {
         const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : req;
@@ -188,10 +161,13 @@ function devServer(apiPort) {
 
     let file = join(dist, url.pathname);
     if (!existsSync(file) || statSync(file).isDirectory()) {
-      file = join(dist, 'index.html'); // SPA fallback
+      file = join(dist, 'index.html');
     }
     const ext = file.slice(file.lastIndexOf('.'));
-    res.writeHead(200, { 'content-type': MIME[ext] ?? 'application/octet-stream', 'cache-control': 'no-store' });
+    res.writeHead(200, {
+      'content-type': MIME[ext] ?? 'application/octet-stream',
+      'cache-control': 'no-store'
+    });
     res.end(readFileSync(file));
   });
   server.listen(PORT, '0.0.0.0', () => {
@@ -200,55 +176,44 @@ function devServer(apiPort) {
   return server;
 }
 
-function isPortOpen(port, host = '127.0.0.1', timeoutMs = 400) {
-  return new Promise((resolve) => {
-    const socket = createConnection({ port, host });
-    const done = (open) => {
-      socket.destroy();
-      resolve(open);
-    };
-    socket.setTimeout(timeoutMs);
-    socket.once('connect', () => done(true));
-    socket.once('timeout', () => done(false));
-    socket.once('error', () => done(false));
+const portOpen = p =>
+  new Promise(resolve => {
+    const sock = createConnection({ host: '127.0.0.1', port: p });
+    sock.once('connect', () => {
+      sock.destroy();
+      resolve(true);
+    });
+    sock.once('error', () => resolve(false));
   });
-}
 
-/* -------------------------------------------------------------------------- */
-if (watch) {
-  const apiPort = Number(process.env.API_PORT ?? 8788);
-  const ctx = await context(options);
-  const result = await ctx.rebuild();
-  await emit(result);
-
-  let wranglerChild = null;
-  if (!process.argv.includes('--no-api') && !(await isPortOpen(apiPort))) {
-    const wranglerBin = join(root, 'node_modules', '.bin', 'wrangler');
-    wranglerChild = spawn(
-      wranglerBin,
-      ['pages', 'dev', 'dist', '--port', String(apiPort), '--ip', '127.0.0.1'],
-      { cwd: root, stdio: 'inherit' },
-    );
-    const cleanup = () => {
-      if (wranglerChild && !wranglerChild.killed) {
-        wranglerChild.kill('SIGTERM');
-      }
-    };
-    process.once('exit', cleanup);
-    process.once('SIGINT', () => {
-      cleanup();
-      process.exit(0);
-    });
-    process.once('SIGTERM', () => {
-      cleanup();
-      process.exit(0);
-    });
-  }
-
-  devServer(apiPort);
-  await ctx.watch();
-  console.log('watching src/ …');
-} else {
+if (!watch) {
   const result = await build(options);
   await emit(result);
+} else {
+  const ctx = await context({
+    ...options,
+    plugins: [
+      {
+        name: 'emit',
+        setup(b) {
+          b.onEnd(r => {
+            if (!r.errors.length) return emit(r);
+          });
+        }
+      }
+    ]
+  });
+  await ctx.watch();
+
+  const API_PORT = 8788;
+  if (!(await portOpen(API_PORT))) {
+    console.log(`starting wrangler pages dev on :${API_PORT}…`);
+    const w = spawn('npx', ['wrangler', 'pages', 'dev', 'dist', '--port', String(API_PORT), '--ip', '127.0.0.1'], {
+      cwd: root,
+      stdio: 'inherit',
+      shell: process.platform === 'win32'
+    });
+    process.on('exit', () => w.kill());
+  }
+  devServer(API_PORT);
 }

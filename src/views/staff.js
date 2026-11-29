@@ -1,9 +1,9 @@
 /**
- * Owner / Staff sign-in and dashboards (redesign).
+ * Owner / Staff sign-in and dashboards.
  *
  * One login form for both roles: the backend decides from the account whether
  * the visitor gets the owner console (admin API) or the staff order desk
- * (staff API). Nothing here is decorative — every panel reads real D1 data.
+ * (staff API). Every panel reads real D1 data.
  */
 import { state, ksh, clock, plural, since } from '../store.js';
 import { esc, btn, field, val, toast, icon } from '../ui.js';
@@ -17,7 +17,7 @@ export function loginView(error = '', hint = '') {
       <aside class="auth-brand">
         <p class="auth-logo">Perfect Bite <span>254</span></p>
         <h1>Owner &amp; staff<br>sign in</h1>
-        <p>One door for the whole shop. Owners manage the menu, staff and M-Pesa.
+        <p>One door for the whole shop. Owners manage the menu, pricing, staff and M-Pesa.
            Staff see incoming orders, open every detail and move them along.</p>
         <ul>
           <li>Real orders from the website</li>
@@ -239,7 +239,7 @@ export function staffDashboardView(board) {
       <p class="muted small" style="margin-top:24px">
         ${plural(counts.all ?? all.length, 'order')} in the last window ·
         Expected turnaround ${board.settings?.expectedMinutes ?? 90} min ·
-        ${board.offlinePayments ? 'Offline M-Pesa receipts are ON' : 'Payment is confirmed by M-Pesa only'}
+        ${board.offlinePayments ? 'Manual M-Pesa receipts are ON' : 'Payment is confirmed by M-Pesa only'}
       </p>
     </main>
   </div>`;
@@ -274,7 +274,7 @@ function staffSide(who, counts) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Full order detail (staff + owner)                                          */
+/* Full order detail (staff)                                                  */
 /* -------------------------------------------------------------------------- */
 export function staffOrderDialog(detail) {
   const o = detail.order;
@@ -312,8 +312,6 @@ export function staffOrderDialog(detail) {
         <p><a href="tel:${esc(o.customer.phone)}" class="num">${esc(o.customer.phone)}</a></p>
         <h3>Delivery</h3>
         <p>${esc(o.customer.street)}<br>${esc(o.customer.area)}${
-          o.customer.constituency ? `, ${esc(o.customer.constituency)}` : ''
-        }<br>${esc(o.customer.county ?? 'Nairobi')}${
           o.customer.landmark ? `<br><span class="muted small">Landmark: ${esc(o.customer.landmark)}</span>` : ''
         }</p>
         <h3>Instructions</h3>
@@ -339,7 +337,6 @@ export function staffOrderDialog(detail) {
         </table>
         <dl class="totals">
           <div><dt>Subtotal</dt><dd>${ksh(o.subtotal)}</dd></div>
-          ${o.discount ? `<div><dt>Discount</dt><dd>−${ksh(o.discount)}</dd></div>` : ''}
           <div><dt>Delivery</dt><dd>${ksh(o.fee)}</dd></div>
           <div class="grand"><dt>Total</dt><dd>${ksh(o.total)}</dd></div>
         </dl>
@@ -353,7 +350,9 @@ export function staffOrderDialog(detail) {
     ${
       locked
         ? `<p class="muted small">${
-            o.cancelled ? `Cancelled: ${esc(o.cancelReason || 'no reason recorded')}` : 'Completed — no further status changes.'
+            o.cancelled
+              ? `Cancelled: ${esc(o.cancelReason || 'no reason recorded')}`
+              : 'Completed — no further status changes.'
           }</p>`
         : `<form class="panel stack status-form" data-form="staffstatus" data-id="${esc(o.id)}" novalidate>
             <h3>Update status</h3>
@@ -414,8 +413,7 @@ export const OWNER_NAV = [
     label: 'Catalogue',
     items: [
       ['menu', 'Menu & stock', 'menu'],
-      ['pricing', 'Pricing', 'tag'],
-      ['delivery', 'Delivery & coupons', 'truck'],
+      ['pricing', 'Pricing & delivery', 'tag'],
     ],
   },
   {
@@ -423,15 +421,6 @@ export const OWNER_NAV = [
     items: [
       ['team', 'Staff accounts', 'users'],
       ['mpesa', 'M-Pesa', 'wallet'],
-    ],
-  },
-  {
-    label: 'Growth',
-    items: [
-      ['campaign', 'Campaign', 'spark'],
-      ['reviews', 'Reviews', 'star'],
-      ['marketing', 'Marketing', 'chart'],
-      ['leads', 'Leads', 'inbox'],
     ],
   },
   {
@@ -448,13 +437,9 @@ const NAV_ICONS = {
   bag: '<path d="M5 8h14l-1 12H6L5 8z"/><path d="M9 9V7a3 3 0 0 1 6 0v2"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h10"/>',
   tag: '<path d="M4 12.5V5h7.5L20 13.5 13.5 20z"/><circle cx="8" cy="8.5" r="1.4"/>',
-  truck: '<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z"/><circle cx="7" cy="18" r="1.6"/><circle cx="17.5" cy="18" r="1.6"/>',
-  users: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><path d="M16 6.5a3 3 0 0 1 0 5.6M17 19a5 5 0 0 0-1.6-3.7"/>',
+  users:
+    '<circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><path d="M16 6.5a3 3 0 0 1 0 5.6M17 19a5 5 0 0 0-1.6-3.7"/>',
   wallet: '<path d="M3 7h16v11H3z"/><path d="M3 10h18"/><circle cx="16.5" cy="14" r="1.2"/>',
-  spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
-  star: '<path d="M12 3.6l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.8l5.9-.9z"/>',
-  chart: '<path d="M4 20V9M10 20V4M16 20v-7M22 20H2"/>',
-  inbox: '<path d="M4 4h16v16H4z"/><path d="M4 13h5l1.5 2h3L15 13h5"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.5l3.5 2"/>',
   cog: '<circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/>',
 };
@@ -505,7 +490,7 @@ export function ownerShell(tab, body, today = {}) {
       <header class="dash-top">
         <div>
           <h1>${esc(title)}</h1>
-          <p class="muted small">${state.boot?.demoMode ? 'Pitch preview — live demo database.' : 'Live shop operations.'}</p>
+          <p class="muted small">Live shop operations.</p>
         </div>
         <div class="row dash-actions">
           ${btn('owner-refresh', 'Refresh', 'line sm')}

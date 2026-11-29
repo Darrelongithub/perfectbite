@@ -32,9 +32,8 @@ check(
   `package.json engines.node must be ">=22.12.0" (found "${pkg.engines?.node}").`,
 );
 
-/* 2. wrangler.toml environment isolation (Demo vs Preview vs Production) */
+/* 2. wrangler.toml environment isolation */
 const toml = readFileSync(join(root, 'wrangler.toml'), 'utf8');
-check(toml.includes('[env.demo]'), 'wrangler.toml is missing [env.demo] pitch configuration.');
 check(
   toml.includes('[env.production]'),
   'wrangler.toml is missing [env.production] configuration.',
@@ -44,14 +43,6 @@ const prodSection = toml.split('[env.production]')[1] ?? '';
 check(
   /ENVIRONMENT\s*=\s*"production"/.test(prodSection),
   '[env.production.vars] must set ENVIRONMENT = "production".',
-);
-check(
-  /DEMO_MODE\s*=\s*"false"/.test(prodSection),
-  '[env.production.vars] must set DEMO_MODE = "false".',
-);
-check(
-  !/DEMO_MODE\s*=\s*"true"/.test(prodSection),
-  '[env.production] must NEVER set DEMO_MODE = "true".',
 );
 check(
   /database_name\s*=\s*"perfectbite-prod"/.test(prodSection),
@@ -87,21 +78,13 @@ if (existsSync(headersPath)) {
   const h = readFileSync(headersPath, 'utf8');
   check(/Content-Security-Policy:/i.test(h), 'public/_headers must define Content-Security-Policy.');
   check(!/unsafe-eval/i.test(h), 'CSP must not allow unsafe-eval.');
+  check(/script-src 'self'/i.test(h), "CSP must enforce script-src 'self'.");
   check(/frame-ancestors 'none'/i.test(h), "CSP must enforce frame-ancestors 'none'.");
-  for (const domain of [
-    'https://www.googletagmanager.com',
-    'https://connect.facebook.net',
-    'https://analytics.tiktok.com',
-    'https://www.youtube-nocookie.com',
-    'https://player.vimeo.com',
-    'https://www.tiktok.com',
-  ]) {
-    check(h.includes(domain), `CSP in public/_headers is missing scoped allowlist entry ${domain}.`);
-  }
 }
 
 /* 4. Required static assets */
 for (const asset of [
+  'public/favicon.png',
   'public/img/classic.jpg',
   'public/img/chilli.jpg',
   'public/img/cheese.jpg',

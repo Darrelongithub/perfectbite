@@ -34,9 +34,7 @@ const dbName =
     ? 'perfectbite-prod'
     : envName === 'preview'
       ? 'perfectbite-preview'
-      : envName === 'demo'
-        ? 'perfectbite-demo'
-        : 'perfectbite');
+      : 'perfectbite');
 
 const TABLES = [
   'counters',
@@ -44,13 +42,9 @@ const TABLES = [
   'meats',
   'products',
   'areas',
-  'coupons',
   'staff',
-  'owner_credentials',
   'orders',
   'order_items',
-  'reviews',
-  'leads',
   'audit_log',
 ];
 

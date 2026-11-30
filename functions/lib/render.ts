@@ -175,7 +175,7 @@ export async function renderProductPage(
       }
       <a class="btn line" href="/order">See all packs</a>
     </div>
-    <p class="muted">Nothing to pay now. We send the M-Pesa prompt when your pack is packed.</p>
+    <p class="muted">${esc(ctx.pricing.paymentPromise)}</p>
   </div>
 </div>`;
 

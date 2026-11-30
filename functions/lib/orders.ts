@@ -561,6 +561,12 @@ export async function setOrderStatus(
   const { order } = found;
 
   if (order.cancelled_at) throw conflict('This order was cancelled and cannot move.');
+  /*
+   * Re-submitting the status a ticket already has is a harmless no-op. It must
+   * be checked before the payment guards, otherwise a paid order sitting on
+   * status 3/4/5 is rejected just for choosing the value already selected.
+   */
+  if (to === order.status) return { order, from: order.status, to };
   if (to === 3) {
     throw forbidden(
       'Payment is confirmed by M-Pesa or the owner recording a receipt — never from the status menu.',
@@ -577,7 +583,6 @@ export async function setOrderStatus(
     );
   }
   if (order.status >= 5) throw conflict('That order is already completed.');
-  if (to === order.status) return { order, from: order.status, to };
 
   const now = Date.now();
   const sets = ['status = ?', 'updated_at = ?'];

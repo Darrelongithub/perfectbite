@@ -2,7 +2,7 @@
  * Product detail page and static storefront pages (`/about`, `/faq`, `/contact`, 404).
  */
 import { DEFAULT_FAQ } from '../seo-copy.js';
-import { pricingTokens, resolveFaq } from '../pricing.js';
+import { pricingTokens, paymentFromBoot, paymentTokens, resolveFaq } from '../pricing.js';
 import { state, ksh } from '../store.js';
 import { esc, btn, field, qtyBox } from '../ui.js';
 import { SOCIAL } from './chrome.js';
@@ -36,7 +36,7 @@ export const flavourPills = (list) =>
 export const faqList = () =>
   `<div class="faq">${resolveFaq(
     DEFAULT_FAQ,
-    pricingTokens(state.boot?.products ?? [], state.boot?.areas ?? []),
+    pricingTokens(state.boot?.products ?? [], state.boot?.areas ?? [], paymentFromBoot(state.boot)),
   )
     .map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`)
     .join('')}</div>`;
@@ -53,6 +53,7 @@ export function productView(id) {
   const prev = list[(index - 1 + n) % n];
   const next = list[(index + 1) % n];
   const q = state.orderQty[p.id] ?? 1;
+  const pay = paymentTokens(paymentFromBoot(state.boot));
 
   return `<div class="product" id="product-${esc(p.id)}">
     <div class="art"><span><img src="${esc(p.img)}" alt="${esc(p.name)}"></span></div>
@@ -64,7 +65,7 @@ export function productView(id) {
         <li><span>Pack size</span><b>800 g</b></li>
         <li><span>Meat</span><b>${esc(p.meat)}</b></li>
         <li><span>Ways to cook</span><b>Grill, pan-fry or bake</b></li>
-        <li><span>Payment</span><b>M-Pesa, when ready</b></li>
+        <li><span>Payment</span><b>${esc(pay.paymentShort)}</b></li>
         <li><span>Availability</span><b>${p.available ? 'In stock — same-day delivery' : 'Sold out today'}</b></li>
       </ul>
       ${field(`note-${p.id}`, 'Special instructions', { hint: 'Anything the kitchen should know?', area: true, attrs: 'maxlength="120"' })}
@@ -73,7 +74,7 @@ export function productView(id) {
         ${addButton(p, 'Add to bag', 'go', 'add-prod')}
         <a class="btn line" href="/order">See all packs</a>
       </div>
-      <p class="muted">No payment now. We send an M-Pesa prompt when your order is ready.</p>
+      <p class="muted">${esc(pay.paymentPromise)}</p>
     </div>
   </div>
   <div class="wrap"><nav class="pn" aria-label="More flavours">
@@ -102,13 +103,14 @@ export const faqView = () =>
   `<div class="wrap page"><header><h1>Questions, answered</h1></header>${faqList()}</div>`;
 
 export function contactView() {
-  const { whatsapp, phone } = state.boot?.settings ?? {};
+  const { whatsapp, phone, helpPhone } = state.boot?.settings ?? {};
   return `<div class="wrap page">
     <header><h1>Talk to us</h1><p class="muted">Asking about an order? Have your order number ready, or follow it live.</p></header>
     <div class="stack">
       <div class="row">
         ${whatsapp ? `<a class="btn go" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(whatsapp).slice(1))}">WhatsApp ${esc(whatsapp)}</a>` : ''}
         ${phone ? `<a class="btn line" href="tel:${esc(phone)}">Call ${esc(phone)}</a>` : ''}
+        ${helpPhone && helpPhone !== phone ? `<a class="btn line" href="tel:${esc(helpPhone)}">Help line ${esc(helpPhone)}</a>` : ''}
         ${SOCIAL.map(([n, h, u]) => `<a class="btn line" target="_blank" rel="noopener" href="${u}">${n} ${h}</a>`).join('')}
       </div>
       ${!whatsapp && !phone ? '<p class="muted">Direct phone contact will appear here once configured. Use the social links above or follow your order live.</p>' : ''}

@@ -319,6 +319,26 @@ describe('order creation and pricing', { skip: up ? false : 'no server' }, () =>
     assert.equal(second.data.order.id, first.data.order.id, 'idempotent');
     assert.equal(second.data.order.reused, true);
   });
+
+  test('a request id cannot be replayed from a different phone', async () => {
+    const requestId = 'test_replay_' + Date.now();
+    const phone = uniquePhone();
+    const payload = {
+      items: [{ id: 'cheese', qty: 1 }],
+      requestId,
+      customer: { name: 'First', phone, area: 'Kilimani', street: 'S', landmark: 'L' }
+    };
+    const first = await call('POST', '/api/orders', { body: payload });
+    assert.equal(first.status, 200);
+    const second = await call('POST', '/api/orders', {
+      body: {
+        ...payload,
+        customer: { ...payload.customer, name: 'Second', phone: uniquePhone() }
+      }
+    });
+    assert.equal(second.status, 409, 'the second phone must not receive the first order');
+    assert.ok(!JSON.stringify(second.data).includes(first.data.order.trackingToken));
+  });
 });
 
 /* -------------------------------------------------------------------------- */

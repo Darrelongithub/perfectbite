@@ -184,7 +184,12 @@ export function trackerView(order, opts = {}) {
       <a class="btn line sm" href="/order">Place a new order</a>
     </div>`;
   } else if (s === 0 || s === 1) {
-    action = `<p class="muted">We’ll send the M-Pesa prompt the moment your pack is ready. Nothing to do for now.</p>`;
+    const manualReady = Boolean(mpesa.pochi || mpesa.till || mpesa.paybill);
+    action = state.boot?.paystackLive
+      ? `<p class="muted">We’ll send the M-Pesa prompt the moment your pack is ready. Nothing to do for now.</p>`
+      : manualReady
+        ? `<p class="muted">Your pack is being prepared. When it is ready this page shows the exact amount and the Lipa na M-Pesa details. Nothing to pay yet.</p>`
+        : `<p class="muted">Your pack is being prepared. The kitchen will contact you on ${esc(order.customer.phone)} to arrange M-Pesa payment. Nothing to pay yet.</p>`;
   } else if (s === 2) {
     const label = `${promptSent ? 'Resend' : 'Send'} M-Pesa prompt (${ksh(order.total)})`;
     if (state.boot?.paystackLive) {

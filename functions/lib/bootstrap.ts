@@ -30,7 +30,13 @@ export async function buildBootstrap(env: Env) {
     Boolean(mpesaTill.trim()) ||
     Boolean(mpesaPaybill.trim()) ||
     Boolean(mpesaPochi.trim());
-  const pricing = pricingTokens(products, areaRows);
+  const pricing = pricingTokens(products, areaRows, {
+    live: paystackLive,
+    till: mpesaTill,
+    paybill: mpesaPaybill,
+    pochi: mpesaPochi,
+    manual: manualPaymentEnabled,
+  });
 
   return {
     products: products.map((p) => toPublicProduct(p)),

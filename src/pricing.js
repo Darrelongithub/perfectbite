@@ -15,11 +15,70 @@ const has = (n) => Number.isFinite(Number(n)) && Number(n) > 0;
 export const money = (n) => `KSh ${Number(n || 0).toLocaleString('en-KE')}`;
 
 /**
+ * How a customer actually pays, in words the site can stand behind.
+ *
+ *   • live    — Paystack is configured, so an M-Pesa prompt is really sent.
+ *   • manual  — no Paystack, but Pochi/Till/Paybill is published: the customer
+ *               pays from their phone and pastes the code for verification.
+ *   • arrange — neither is configured: the kitchen arranges payment directly.
+ *
+ * @param {{live?:boolean,till?:string,paybill?:string,pochi?:string,manual?:boolean}|null} payment
+ */
+export function paymentTokens(payment = null) {
+  const live = payment?.live === true;
+  const till = String(payment?.till ?? '').trim();
+  const paybill = String(payment?.paybill ?? '').trim();
+  const pochi = String(payment?.pochi ?? '').trim();
+
+  if (live) {
+    return {
+      paymentSentence:
+        'When your pack is packed we send an M-Pesa prompt to your phone through Paystack; enter your M-Pesa PIN and it is paid. If the prompt expires you can resend it from your tracking page.',
+      paymentPromise:
+        'Nothing is charged now. We send an M-Pesa prompt when your pack is packed.',
+      paymentShort: 'M-Pesa prompt when ready',
+      paymentStep:
+        'Enter your M-Pesa PIN when the prompt arrives; the rider is released once the payment is confirmed.',
+    };
+  }
+
+  // Offline receipts alone are not a customer-facing number: without a
+  // published Pochi/Till/Paybill the customer must be told the kitchen will
+  // arrange payment directly.
+  const manual = Boolean(till || paybill || pochi);
+  if (manual) {
+    const where = pochi
+      ? `Pochi la Biashara ${pochi}`
+      : till
+        ? `Buy Goods Till ${till}`
+        : `Paybill ${paybill}`;
+    return {
+      paymentSentence: `When your pack is packed your tracking page shows the exact amount and the Lipa na M-Pesa details (${where}). Pay from your phone, then paste the M-Pesa confirmation code there so the kitchen can verify it and release your rider.`,
+      paymentPromise: `Nothing is charged now. You pay by M-Pesa when your pack is packed — the Lipa na M-Pesa details appear on your tracking page.`,
+      paymentShort: 'Pay by M-Pesa when ready',
+      paymentStep:
+        'Pay with the Lipa na M-Pesa details shown on your tracking page, paste the M-Pesa confirmation code, and the rider is released once the kitchen verifies it.',
+    };
+  }
+
+  return {
+    paymentSentence:
+      'Nothing is charged when you order. When your pack is packed the kitchen contacts you on the phone number you ordered with to arrange M-Pesa payment; payment is only confirmed once the kitchen has verified it.',
+    paymentPromise:
+      'Nothing is charged now. The kitchen confirms your order, then arranges M-Pesa payment with you directly.',
+    paymentShort: 'Pay by M-Pesa after confirmation',
+    paymentStep:
+      'The kitchen confirms your order and arranges M-Pesa payment with you. The rider is released once payment is verified.',
+  };
+}
+
+/**
  * Build the replacement map from live rows.
  * @param {{price:number}[]} products
  * @param {{fee:number,kind?:string}[]} areas
+ * @param {{live?:boolean,till?:string,paybill?:string,pochi?:string,manual?:boolean}|null} payment
  */
-export function pricingTokens(products = [], areas = []) {
+export function pricingTokens(products = [], areas = [], payment = null) {
   const prices = products.map((p) => Number(p.price)).filter(has);
   const riderFees = areas
     .filter((a) => a.kind !== 'pickup')
@@ -58,6 +117,7 @@ export function pricingTokens(products = [], areas = []) {
         : priceFrom === priceTo
           ? `priced at ${money(priceFrom)}`
           : `${money(priceFrom)}–${money(priceTo).replace(/^KSh\s?/, '')}`,
+    ...paymentTokens(payment),
   };
 }
 
@@ -73,4 +133,16 @@ export function fillPricing(text, tokens = {}) {
 /** Resolve a FAQ list of `[question, answer]` pairs. */
 export function resolveFaq(faq, tokens) {
   return faq.map(([q, a]) => [fillPricing(q, tokens), fillPricing(a, tokens)]);
+}
+
+/** Read the payment state from `/api/bootstrap` without guessing. */
+export function paymentFromBoot(boot) {
+  const s = boot?.settings ?? {};
+  return {
+    live: boot?.paystackLive === true,
+    till: s.mpesaTill ?? '',
+    paybill: s.mpesaPaybill ?? '',
+    pochi: s.mpesaPochi ?? '',
+    manual: s.manualPaymentEnabled === true,
+  };
 }

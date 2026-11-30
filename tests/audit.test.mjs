@@ -17,6 +17,8 @@ import { createHmac } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pricingTokens, resolveFaq } from '../src/pricing.js';
+import { DEFAULT_FAQ } from '../src/seo-copy.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = process.env.PB_BASE ?? 'http://127.0.0.1:8788';
@@ -914,5 +916,36 @@ describe('the client does not accumulate work or ship dead files', () => {
   test('the app shell stays inside its size budget', async () => {
     const { text } = await get('/checkout');
     assert.ok(Buffer.byteLength(text) < 25 * 1024, 'the shell must stay under 25 KB');
+  });
+});
+
+
+/* -------------------------------------------------------------------------- */
+/* Payment copy tells the truth about the configured rail                     */
+/* -------------------------------------------------------------------------- */
+describe('payment copy', () => {
+  const tokensFor = (payment) =>
+    pricingTokens([{ price: 1200 }], [{ fee: 200, kind: 'rider' }], payment);
+
+  test('only a live Paystack setup promises an automatic M-Pesa prompt', () => {
+    const live = tokensFor({ live: true });
+    assert.match(live.paymentPromise, /send an M-Pesa prompt/i);
+
+    for (const offline of [
+      { manual: true, pochi: '0712345678' },
+      { manual: true, till: '123456' },
+      {},
+    ]) {
+      const t = tokensFor(offline);
+      assert.doesNotMatch(t.paymentPromise, /prompt/i, JSON.stringify(offline));
+      assert.doesNotMatch(t.paymentStep, /PIN|prompt/i, JSON.stringify(offline));
+    }
+  });
+
+  test('the FAQ renders the real payment rail and leaves no token behind', () => {
+    const faq = resolveFaq(DEFAULT_FAQ, tokensFor({ manual: true, pochi: '0712345678' }));
+    const answer = faq.find(([q]) => /pay when ready/i.test(q))[1];
+    assert.match(answer, /Lipa na M-Pesa/i);
+    assert.doesNotMatch(answer, /\{\w+\}/, 'no unresolved {token} may reach the page');
   });
 });

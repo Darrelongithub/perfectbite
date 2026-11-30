@@ -841,6 +841,8 @@ const settingsGet: Handler = async ({ env, request }) => {
       mpesaAccount: settings.mpesa_account ?? '',
       mpesa,
       mpesaInstructions: settings.mpesa_instructions ?? '',
+      mpesaPochi: settings.mpesa_pochi ?? '',
+      helpPhone: settings.help_phone ?? '',
       paystackPublicKey: settings.paystack_public_key ?? '',
       expectedMinutes: overdue.expectedMinutes,
       paystackLive: stkLive(env),
@@ -869,6 +871,8 @@ const settingsUpdate: Handler = async ({ env, request }) => {
     mpesaPaybill?: string;
     mpesaAccount?: string;
     mpesaInstructions?: string;
+    mpesaPochi?: string;
+    helpPhone?: string;
     paystackPublicKey?: string;
     expectedMinutes?: number;
   }>(request);
@@ -906,6 +910,26 @@ const settingsUpdate: Handler = async ({ env, request }) => {
   if (body.mpesaAccount !== undefined) {
     await setSetting(env, 'mpesa_account', String(body.mpesaAccount).trim().slice(0, 40), 1);
     changed.push('mpesa_account');
+  }
+  if (body.mpesaPochi !== undefined) {
+    const raw = String(body.mpesaPochi).trim();
+    if (raw && !normalizePhone(raw)) {
+      throw badRequest('Enter a Kenyan phone number for Pochi la Biashara, or leave blank.', {
+        'k-pochi': 'Enter a Kenyan number, e.g. 07XX XXX XXX.',
+      });
+    }
+    await setSetting(env, 'mpesa_pochi', raw ? (normalizePhone(raw) as string) : '', 1);
+    changed.push('mpesa_pochi');
+  }
+  if (body.helpPhone !== undefined) {
+    const raw = String(body.helpPhone).trim();
+    if (raw && !normalizePhone(raw)) {
+      throw badRequest('Enter a Kenyan help-line number, or leave blank.', {
+        'k-help': 'Enter a Kenyan number, e.g. 07XX XXX XXX.',
+      });
+    }
+    await setSetting(env, 'help_phone', raw ? (normalizePhone(raw) as string) : '', 1);
+    changed.push('help_phone');
   }
   if (body.mpesaInstructions !== undefined) {
     await setSetting(
@@ -1529,6 +1553,8 @@ const mpesaGet: Handler = async ({ env, request }) => {
       paybill: settings.mpesa_paybill ?? '',
       account: settings.mpesa_account ?? '',
       instructions: settings.mpesa_instructions ?? '',
+      pochi: settings.mpesa_pochi ?? '',
+      helpPhone: settings.help_phone ?? '',
       publicKey: settings.paystack_public_key ?? '',
       offline: settings.offline === '1',
       paystack: {
@@ -1538,13 +1564,14 @@ const mpesaGet: Handler = async ({ env, request }) => {
         secretInEnv: status.stkLive,
         webhookUrl: `${base}/api/webhooks/paystack`,
         publicKeyConfigured: Boolean((settings.paystack_public_key ?? '').trim()),
+        pochiConfigured: Boolean((settings.mpesa_pochi ?? '').trim()),
       },
       nextStep:
         status.state === 'active'
-          ? 'Automated M-Pesa STK push is live. Customers pay from the order tracker.'
+          ? 'Automated M-Pesa STK push is live. Customers pay from the order tracker. If the prompt fails, customers see your Lipa na M-Pesa options and help line.'
           : status.state === 'manual'
-            ? 'Manual M-Pesa is active. Add PAYSTACK_SECRET_KEY in Cloudflare Pages secrets when ready for automated STK push.'
-            : 'Add your Till or Paybill below for manual M-Pesa, or configure PAYSTACK_SECRET_KEY for automated STK push.',
+            ? 'Manual M-Pesa is active. Customers see your Lipa na M-Pesa options (Pochi la Biashara / Till / Paybill) and help line on the tracker. Add PAYSTACK_SECRET_KEY in Cloudflare Pages secrets when ready for automated STK push.'
+            : 'Add your Pochi la Biashara, Till or Paybill below for manual Lipa na M-Pesa, or configure PAYSTACK_SECRET_KEY for automated STK push.',
     },
     { cacheSeconds: 0 },
   );

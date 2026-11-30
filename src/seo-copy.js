@@ -62,7 +62,7 @@ export const DEFAULT_FAQ = [
   ],
   [
     'How does “pay when ready” work?',
-    'You order with no payment. We cook and pack your sausages, then send an M-Pesa prompt to your phone — you enter your M-Pesa PIN and that is it. If the prompt expires, you can resend it from your tracking page.',
+    'You order with no payment. We cook and pack your sausages, then send an M-Pesa prompt to your phone — you enter your M-Pesa PIN and that is it. If the prompt expires or never arrives, your tracking page shows the Lipa na M-Pesa option (Pochi la Biashara, Till or Paybill) — pay that way and paste your M-Pesa confirmation code there. Your pack ships once the M-Pesa message is confirmed; if it takes too long, call the help line shown on the page.',
   ],
   [
     'Do I need an account?',

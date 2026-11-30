@@ -34,6 +34,20 @@ export async function setSetting(
     .run();
 }
 
+/**
+ * The number the customer is told to call while waiting for the M-Pesa
+ * confirmation SMS: the dedicated help line the owner set in /admin/mpesa,
+ * otherwise the storefront phone, otherwise WhatsApp. Empty when nothing
+ * is configured (callers then hide the line).
+ */
+export function resolveHelpPhone(settings: Record<string, string>): string {
+  return (
+    (settings.help_phone ?? '').trim() ||
+    (settings.phone ?? '').trim() ||
+    (settings.whatsapp ?? '').trim()
+  );
+}
+
 export async function listProducts(env: Env): Promise<ProductRow[]> {
   const { results } = await env.DB.prepare(
     'SELECT * FROM products ORDER BY position, name',

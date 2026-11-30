@@ -781,13 +781,14 @@ export async function claimCustomerReceipt(
   }
 
   const { results: manualRows } = await env.DB.prepare(
-    "SELECT key, value FROM settings WHERE key IN ('offline', 'mpesa_till', 'mpesa_paybill')",
+    "SELECT key, value FROM settings WHERE key IN ('offline', 'mpesa_till', 'mpesa_paybill', 'mpesa_pochi')",
   ).all<{ key: string; value: string }>();
   const cfg = Object.fromEntries((manualRows ?? []).map((r) => [r.key, r.value]));
   const manualOpen =
     cfg.offline === '1' ||
     Boolean((cfg.mpesa_till ?? '').trim()) ||
     Boolean((cfg.mpesa_paybill ?? '').trim()) ||
+    Boolean((cfg.mpesa_pochi ?? '').trim()) ||
     !(env.PAYSTACK_SECRET_KEY ?? '').trim();
   if (!manualOpen) {
     throw forbidden('Manual M-Pesa code submission is not enabled.');

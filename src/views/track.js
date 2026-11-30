@@ -57,28 +57,101 @@ export function trackLookupView(hint = '') {
   </div>`;
 }
 
-function manualMpesaBlock(order, capability) {
-  const mpesa = state.boot?.settings?.mpesa ?? {};
-  const hasManual = Boolean(mpesa.till || mpesa.paybill);
-  if (!hasManual && !order.claimedReceipt && state.boot?.paystackLive) return '';
+function fmtKePhone(p) {
+  const s = String(p ?? '').trim();
+  const m = s.match(/^(\d{4})(\d{3})(\d{3})$/);
+  return m ? `${m[1]} ${m[2]} ${m[3]}` : s;
+}
 
-  const instructions = mpesa.till
-    ? `<p class="small">Pay <b>${ksh(order.total)}</b> to M-Pesa Buy Goods Till <b>${esc(mpesa.till)}</b>, then paste your M-Pesa confirmation code below.</p>`
-    : mpesa.paybill
-      ? `<p class="small">Pay <b>${ksh(order.total)}</b> to Paybill <b>${esc(mpesa.paybill)}</b>, Account <b>${esc(mpesa.account || order.id)}</b>, then paste your M-Pesa confirmation code below.</p>`
-      : `<p class="small">Already paid by M-Pesa? Paste your 10-character M-Pesa receipt code below so the kitchen can verify and lock it to your order.</p>`;
+/** tel: and wa.me ready forms of a normalised 07XXXXXXXX Kenyan number. */
+function keLinks(p) {
+  const digits = String(p ?? '').replace(/\D/g, '').replace(/^254/, '0').replace(/^\+?/, '');
+  const local = digits.startsWith('0') ? digits : `0${digits}`;
+  return { dial: `+254${local.slice(1)}`, wa: `254${local.slice(1)}`, pretty: fmtKePhone(local) };
+}
+
+/** The M-Pesa config the server sends with the order poll, with a boot-payload fallback. */
+function resolveMpesa(mpesa) {
+  const s = state.boot?.settings ?? {};
+  return {
+    till: mpesa?.till ?? s.mpesaTill ?? '',
+    paybill: mpesa?.paybill ?? s.mpesaPaybill ?? '',
+    account: mpesa?.account ?? s.mpesaAccount ?? '',
+    instructions: mpesa?.instructions ?? s.mpesaInstructions ?? '',
+    pochi: mpesa?.pochi ?? s.mpesaPochi ?? '',
+    helpPhone: mpesa?.helpPhone ?? s.helpPhone ?? s.phone ?? '',
+  };
+}
+
+/**
+ * "Please wait for your M-Pesa message to be confirmed…" — shown while the
+ * prompt is pending and after a manual code is submitted. Points the customer
+ * at the help line the owner set in /admin/mpesa (falling back to WhatsApp/
+ * call support) when the confirmation takes too long.
+ */
+function waitingNote(mpesa) {
+  const help = mpesa.helpPhone ? keLinks(mpesa.helpPhone) : null;
+  const action = help
+    ? `please contact the help line — <a class="link" href="tel:${esc(help.dial)}">${esc(help.pretty)}</a> or <a class="link" target="_blank" rel="noopener" href="https://wa.me/${esc(help.wa)}">WhatsApp</a>.`
+    : 'please use the “Get help” option below to reach us.';
+  return `<p class="small pay-wait">Please wait for your M-Pesa message to be confirmed. If the delay has been too much, ${action}</p>`;
+}
+
+/** The Lipa na M-Pesa fallback options the admin configured (Pochi la Biashara, Till, Paybill). */
+function lipaOptionsList(mpesa, order) {
+  const rows = [];
+  if (mpesa.pochi) {
+    rows.push(
+      `<li><b>Lipa na M-Pesa → Pochi la Biashara</b><br>Go to M-Pesa → Lipa na M-Pesa → Pochi la Biashara, enter <b>${esc(
+        fmtKePhone(mpesa.pochi),
+      )}</b> and amount <b>${ksh(order.total)}</b>.</li>`,
+    );
+  }
+  if (mpesa.till) {
+    rows.push(
+      `<li><b>Lipa na M-Pesa → Buy Goods and Services</b><br>Till number <b>${esc(mpesa.till)}</b>, amount <b>${ksh(
+        order.total,
+      )}</b>.</li>`,
+    );
+  }
+  if (mpesa.paybill) {
+    rows.push(
+      `<li><b>Lipa na M-Pesa → Pay Bill</b><br>Business number <b>${esc(mpesa.paybill)}</b>, account <b>${esc(
+        mpesa.account || order.id,
+      )}</b>, amount <b>${ksh(order.total)}</b>.</li>`,
+    );
+  }
+  if (!rows.length) return '';
+  return `<ul class="lipa-list" style="margin:8px 0 4px;padding-left:20px;display:grid;gap:8px">${rows.join('')}</ul>`;
+}
+
+function manualMpesaBlock(order, capability, mpesa) {
+  const hasManual = Boolean(mpesa.pochi || mpesa.till || mpesa.paybill);
+  if (!hasManual && !order.claimedReceipt && state.boot?.paystackLive) return '';
 
   if (order.claimedReceipt) {
     return `<div class="pay-state">
       <b>M-Pesa code submitted: ${esc(order.claimedReceipt)}</b>
-      <p class="small">The kitchen has your code and is verifying it before handing your pack to a rider.</p>
+      ${waitingNote(mpesa)}
+      <p class="small">The kitchen has your code and is verifying it against the M-Pesa message before handing your pack to a rider.</p>
+      ${mpesa.instructions ? `<p class="small muted">${esc(mpesa.instructions)}</p>` : ''}
     </div>`;
   }
   if (!capability) return '';
 
+  const options = lipaOptionsList(mpesa, order);
+  const custom = mpesa.instructions ? `<p class="small muted">${esc(mpesa.instructions)}</p>` : '';
+
   return `<div class="pay-state">
-    <b>${hasManual ? 'Pay manually via M-Pesa' : 'Paid via M-Pesa already?'}</b>
-    ${instructions}
+    <b>${hasManual ? 'Prompt not working? Pay with Lipa na M-Pesa' : 'Paid via M-Pesa already?'}</b>
+    ${options}
+    ${custom}
+    ${hasManual ? waitingNote(mpesa) : ''}
+    ${
+      hasManual
+        ? `<p class="small">Once you have paid, paste your 10-character M-Pesa confirmation code below so the kitchen can verify and release your pack.</p>`
+        : `<p class="small">Already paid by M-Pesa? Paste your 10-character M-Pesa confirmation code below so the kitchen can verify and lock it to your order.</p>`
+    }
     <form class="stack" data-form="claimreceipt" data-id="${esc(order.id)}" novalidate style="align-items:stretch;width:100%">
       ${field('claim-receipt', 'M-Pesa confirmation code', {
         hint: 'e.g. SFK4X9QW12',
@@ -95,6 +168,7 @@ export function trackerView(order, opts = {}) {
   const cancelled = Boolean(order.cancelled);
   const capability = access.get(order.id) ?? (opts.token ? { token: opts.token } : null);
   const promptSent = order.promptsSent > 0;
+  const mpesa = resolveMpesa(opts.mpesa);
 
   let action = '';
 
@@ -132,16 +206,17 @@ export function trackerView(order, opts = {}) {
               ? `<div class="pay-state pending"><div class="row"><span class="spinner" aria-hidden="true"></span>
                    <b>Waiting for M-Pesa</b></div>
                  <p class="small">A prompt for <b>${ksh(order.total)}</b> was sent to ${esc(order.customer.phone)}. Enter your M-Pesa PIN to pay. If the popup timed out or you cancelled it, nothing was charged — send it again.</p>
+                 ${waitingNote(mpesa)}
                  <div class="row">
                    ${btn('pay-verify', 'I have paid — check now', 'go sm', order.id)}
                    ${btn('pay', 'Resend prompt', 'line sm', order.id)}
                  </div></div>`
               : ''
         }
-        ${manualMpesaBlock(order, capability)}`;
+        ${manualMpesaBlock(order, capability, mpesa)}`;
     } else {
       action =
-        manualMpesaBlock(order, capability) ||
+        manualMpesaBlock(order, capability, mpesa) ||
         `<p class="small">Your pack is weighed and ready (${ksh(order.total)}). Contact us below to complete M-Pesa payment and dispatch your rider.</p>`;
     }
   } else if (s === 3) {
@@ -157,11 +232,15 @@ export function trackerView(order, opts = {}) {
   }
 
   const supportWhatsApp = state.boot?.settings?.whatsapp;
-  const supportBtn = supportWhatsApp
-    ? `<a class="btn line" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(supportWhatsApp).slice(1))}?text=${encodeURIComponent(
-        `Hi Perfect Bite 254, about order ${order.id}`,
-      )}">WhatsApp support</a>`
-    : btn('support', 'Get help', 'line');
+  const helpRaw = mpesa.helpPhone;
+  const help = helpRaw ? keLinks(helpRaw) : null;
+  const supportBtn = help
+    ? `<a class="btn line" href="tel:${esc(help.dial)}">Call help line ${esc(help.pretty)}</a>`
+    : supportWhatsApp
+      ? `<a class="btn line" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(supportWhatsApp).slice(1))}?text=${encodeURIComponent(
+          `Hi Perfect Bite 254, about order ${order.id}`,
+        )}">WhatsApp support</a>`
+      : btn('support', 'Get help', 'line');
 
   const live = !cancelled && s < 5;
   const orderedAt = order.times?.[0];

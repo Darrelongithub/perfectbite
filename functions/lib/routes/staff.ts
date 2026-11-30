@@ -72,7 +72,7 @@ const board: Handler = async ({ env, request, url }) => {
   const dayStart = startOfNairobiDay(now);
   const settings = await getOverdueSettings(env);
 
-  const [liveRes, completedRes, cancelledRes, todayRes, offlineRow] = await Promise.all([
+  const [liveRes, completedRes, cancelledRes, todayRes, offlineRow, manualRows] = await Promise.all([
     env.DB.prepare(
       'SELECT * FROM orders WHERE status < 5 AND cancelled_at IS NULL ORDER BY created_at ASC LIMIT 200',
     ).all<OrderRow>(),
@@ -88,7 +88,15 @@ const board: Handler = async ({ env, request, url }) => {
       .bind(dayStart)
       .first<{ n: number }>(),
     env.DB.prepare("SELECT value FROM settings WHERE key = 'offline'").first<{ value: string }>(),
+    env.DB.prepare(
+      "SELECT key, value FROM settings WHERE key IN ('mpesa_till', 'mpesa_paybill', 'mpesa_pochi')",
+    ).all<{ key: string; value: string }>(),
   ]);
+
+  const manualMpesaConfigured =
+    offlineRow?.value === '1' ||
+    (manualRows?.results ?? []).some((r) => (r.value ?? '').trim().length > 0) ||
+    !(env.PAYSTACK_SECRET_KEY ?? '').trim();
 
   const live = liveRes.results ?? [];
   const completed = completedRes.results ?? [];
@@ -151,6 +159,7 @@ const board: Handler = async ({ env, request, url }) => {
       statusLabels: STAFF_STATUS_LABELS,
       statusHints: STAFF_STATUS_HINTS,
       offlinePayments: offlineRow?.value === '1',
+      manualMpesaConfigured,
       serverTime: now,
       changed: [...live, ...completed, ...cancelled]
         .filter((o) => o.updated_at > since)

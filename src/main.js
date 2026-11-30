@@ -469,7 +469,7 @@ function render() {
       break;
     case 'track':
       if (!r.arg) main.innerHTML = trackLookupView(state.lookupError ?? '');
-      else if (trackedOrder) main.innerHTML = trackerView(trackedOrder);
+      else if (trackedOrder) main.innerHTML = trackerView(trackedOrder, { mpesa: trackedMpesa });
       break;
     case 'kitchen':
       main.innerHTML = loadKitchen();
@@ -606,6 +606,7 @@ function mountWheel() {
 /* Tracker                                                                    */
 /* -------------------------------------------------------------------------- */
 let trackedOrder = null;
+let trackedMpesa = null;
 
 async function openTracker(id, token) {
   state.payOtpRef = null;
@@ -615,8 +616,9 @@ async function openTracker(id, token) {
 
   const draw = (data) => {
     trackedOrder = data.order;
+    if (data.mpesa) trackedMpesa = data.mpesa;
     if (currentRoute.name !== 'track') return;
-    main.innerHTML = trackerView(data.order, { token: capability?.token });
+    main.innerHTML = trackerView(data.order, { token: capability?.token, mpesa: data.mpesa });
   };
 
   try {
@@ -790,14 +792,17 @@ const ACT = {
   },
   support: () => {
     const s = state.boot?.settings ?? {};
+    const help = String(s.helpPhone ?? '').trim();
+    const helpDial = help ? `+254${help.replace(/\D/g, '').replace(/^0/, '')}` : '';
     openDialog(
       'mid',
       `<div class="row between"><h2 style="font-size:32px">Get help</h2>
          <button class="icon" data-act="close" aria-label="Close">${icon('close')}</button></div>
-       <p style="margin-block:12px 20px">Send us your order number and we’ll check on it right away.</p>
+       <p style="margin-block:12px 20px">Send us your order number and we’ll check on it right away.${help ? ' If your M-Pesa confirmation SMS is delayed, call the help line.' : ''}</p>
        <div class="row">
-         ${s.whatsapp ? `<a class="btn go" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(s.whatsapp).slice(1))}">WhatsApp ${esc(s.whatsapp)}</a>` : ''}
-         ${s.phone ? `<a class="btn line" href="tel:${esc(s.phone)}">Call ${esc(s.phone)}</a>` : ''}
+         ${help ? `<a class="btn go" href="tel:${esc(helpDial)}">Call help line ${esc(help)}</a>` : ''}
+         ${s.whatsapp ? `<a class="btn ${help ? 'line' : 'go'}" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(s.whatsapp).slice(1))}">WhatsApp ${esc(s.whatsapp)}</a>` : ''}
+         ${!help && s.phone ? `<a class="btn line" href="tel:${esc(s.phone)}">Call ${esc(s.phone)}</a>` : ''}
          <a class="btn line" href="/contact">Contact options</a>
        </div>`,
       'Support',
@@ -1053,8 +1058,9 @@ async function refreshTracker(id) {
   try {
     const data = await api.getOrder(id, access.get(id) ?? {});
     trackedOrder = data.order;
+    if (data.mpesa) trackedMpesa = data.mpesa;
     if (currentRoute.name === 'track' && $('#main')) {
-      $('#main').innerHTML = trackerView(data.order);
+      $('#main').innerHTML = trackerView(data.order, { mpesa: data.mpesa });
     }
   } catch {
     /* polling will retry */
@@ -1341,6 +1347,8 @@ const FORM = {
         mpesaAccount: val('k-account'),
         paystackPublicKey: val('k-pk'),
         mpesaInstructions: val('k-instructions'),
+        mpesaPochi: val('k-pochi'),
+        helpPhone: val('k-help'),
         offline,
       });
       state.errors = {};

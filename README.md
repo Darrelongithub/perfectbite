@@ -22,15 +22,18 @@ run end-to-end from a phone.
   verification) or an owner-verified M-Pesa receipt confirms `3 Payment confirmed`.
 - **Customer live tracker.** `/track/PB-xxxx` polls with ETag revalidation,
   triggers M-Pesa STK Push, handles Paystack OTP challenges, verifies payment
-  directly if a webhook lags, and lets a buyer submit a manual M-Pesa receipt
-  claim for owner verification if STK Push times out.
+  directly if a webhook lags, and — when the prompt fails or never arrives —
+  shows admin-configured **Lipa na M-Pesa** options (Pochi la Biashara, Till or
+  Paybill) plus a customer help line; the buyer pays off the prompt and submits
+  the M-Pesa confirmation code for owner verification.
 - **Unified Owner & Staff accounts (`/admin`, `/staff`).** Username + password
   sign-in (`/api/auth/*`) for both roles. Production never seeds or accepts
   default credentials (`admin` / `0000`) and fails closed (`503`) until a real
   owner account is provisioned via `npm run owner:provision` (or
   `OWNER_USERNAME` + `OWNER_PASSWORD_HASH` secrets); upgrade migration
   `0008_remove_default_admin.sql` purges legacy default accounts on existing
-  databases. Demo fixtures work exclusively in isolated demo mode
+  databases; `0009_mpesa_pochi_help_line.sql` adds the Lipa na M-Pesa fallback
+  settings (Pochi la Biashara + customer help line). Demo fixtures work exclusively in isolated demo mode
   (`ENVIRONMENT=demo` + `DEMO_MODE=true`). Admins get the full operations
   console; staff get a dedicated order desk. Role cookies (`pb_owner`,
   `pb_staff`) are strictly isolated in every API handler, and password resets
@@ -38,7 +41,9 @@ run end-to-end from a phone.
 - **Single-source pricing & settings.** Menu prices and delivery/pickup zone
   fees live in **`/admin/pricing`**; order turnaround target (`expectedMinutes`),
   contact channels, manual receipt toggle, and JSON backup live in
-  **`/admin/settings`**. Historical orders retain their exact snapshot prices.
+  **`/admin/settings`**. Lipa na M-Pesa fallback details (Pochi la Biashara,
+  Till, Paybill, extra instructions) and the customer help line live in
+  **`/admin/mpesa`**. Historical orders retain their exact snapshot prices.
 - **Strict `'self'` Content-Security-Policy.** Static `public/_headers` and
   Pages Functions SSR emit the exact same strict first-party CSP with zero
   third-party ad/pixel or iframe origins, verified by `tools/preflight.mjs`.
@@ -110,7 +115,7 @@ functions/                  Cloudflare Pages Functions backend (TypeScript)
   lib/routes/               auth, public, track, staff, admin, media
 
 migrations/
-  0001_init.sql .. 0008_remove_default_admin.sql   non-destructive D1 schema & security migrations
+  0001_init.sql .. 0009_mpesa_pochi_help_line.sql   non-destructive D1 schema & security migrations
   seeds/0002_prod_seed.sql                         clean production catalog (0 orders, 0 accounts)
   seeds/0002_demo_seed.sql                         isolated demo test fixture dataset
 

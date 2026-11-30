@@ -518,6 +518,108 @@ describe('receipt uniqueness', { skip: up ? false : 'no server' }, () => {
 });
 
 /* -------------------------------------------------------------------------- */
+describe('Lipa na M-Pesa fallback (Pochi la Biashara / help line)', { skip: up ? false : 'no server' }, () => {
+  test('owner sets Pochi la Biashara + help line; invalid numbers are refused', async () => {
+    const owner = await loginOwner();
+    const badPochi = await call('PUT', '/api/admin/settings', { body: { mpesaPochi: 'not-a-phone' }, cookies: owner });
+    assert.equal(badPochi.status, 400);
+    const badHelp = await call('PUT', '/api/admin/settings', { body: { helpPhone: '123' }, cookies: owner });
+    assert.equal(badHelp.status, 400);
+
+    const saved = await call('PUT', '/api/admin/settings', {
+      body: { mpesaPochi: '0712 345 678', helpPhone: '0700 111 222' },
+      cookies: owner
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+
+    try {
+      const mpesa = await call('GET', '/api/admin/mpesa', { cookies: owner });
+      assert.equal(mpesa.status, 200);
+      assert.equal(mpesa.data.pochi, '0712345678');
+      assert.equal(mpesa.data.helpPhone, '0700111222');
+      assert.equal(mpesa.data.paystack.pochiConfigured, true);
+
+      const boot = await call('GET', '/api/bootstrap');
+      assert.equal(boot.data.settings.mpesaPochi, '0712345678');
+      assert.equal(boot.data.settings.helpPhone, '0700111222');
+      assert.equal(boot.data.settings.manualPaymentEnabled, true);
+      assert.ok(!JSON.stringify(boot.data).includes('SESSION_SECRET'));
+    } finally {
+      await call('PUT', '/api/admin/settings', { body: { mpesaPochi: '', helpPhone: '' }, cookies: owner });
+    }
+  });
+
+  test('customer tracker payload carries the Lipa na M-Pesa options and help line', async () => {
+    const owner = await loginOwner();
+    const set = await call('PUT', '/api/admin/settings', {
+      body: { mpesaPochi: '0712345678', helpPhone: '0700111222', mpesaPaybill: '247247', mpesaAccount: 'Perfect Bite' },
+      cookies: owner
+    });
+    assert.equal(set.status, 200, JSON.stringify(set.data));
+    try {
+      const staff = await loginStaff();
+      const order = await placeOrder();
+      await cookOrder(order, staff);
+      const view = await call('GET', `/api/orders/${order.id}?t=${order.trackingToken}`);
+      assert.equal(view.status, 200);
+      assert.equal(view.data.mpesa.pochi, '0712345678');
+      assert.equal(view.data.mpesa.helpPhone, '0700111222');
+      assert.equal(view.data.mpesa.paybill, '247247');
+      assert.equal(view.data.mpesa.account, 'Perfect Bite');
+    } finally {
+      await call('PUT', '/api/admin/settings', {
+        body: { mpesaPochi: '', helpPhone: '', mpesaPaybill: '', mpesaAccount: 'Perfect Bite' },
+        cookies: owner
+      });
+    }
+  });
+
+  test('claiming a receipt works when only Pochi la Biashara is configured (STK still on)', async () => {
+    const owner = await loginOwner();
+    const staff = await loginStaff();
+    await setOffline(owner, false);
+    await call('PUT', '/api/admin/settings', { body: { mpesaTill: '', mpesaPaybill: '', mpesaPochi: '' }, cookies: owner });
+
+    const order = await placeOrder();
+    await cookOrder(order, staff);
+    const refused = await call('POST', `/api/orders/${order.id}/claim-receipt?t=${order.trackingToken}`, {
+      body: { receipt: 'QK' + String(Date.now()).slice(-8) }
+    });
+    assert.equal(refused.status, 403, 'claims must stay closed until a manual option is configured');
+
+    await call('PUT', '/api/admin/settings', { body: { mpesaPochi: '0712345678' }, cookies: owner });
+    try {
+      const claimCode = 'QK' + String(Date.now()).slice(-8);
+      const claimed = await call('POST', `/api/orders/${order.id}/claim-receipt?t=${order.trackingToken}`, {
+        body: { receipt: claimCode }
+      });
+      assert.equal(claimed.status, 200, JSON.stringify(claimed.data));
+      assert.equal(claimed.data.claimedReceipt, claimCode);
+
+      const view = await call('GET', `/api/orders/${order.id}?t=${order.trackingToken}`);
+      assert.equal(view.data.order.claimedReceipt, claimCode);
+      assert.equal(view.data.order.status, 2, 'a claim never unlocks dispatch by itself');
+
+      const staffTicket = await call('GET', `/api/staff/orders/${order.id}`, { cookies: staff });
+      assert.equal(staffTicket.data.order.claimedReceipt, claimCode, 'staff ticket surfaces the claim');
+    } finally {
+      await call('PUT', '/api/admin/settings', { body: { mpesaPochi: '' }, cookies: owner });
+    }
+  });
+
+  test('help line falls back to the storefront phone when no help line is set', async () => {
+    const owner = await loginOwner();
+    await call('PUT', '/api/admin/settings', { body: { helpPhone: '', phone: '0711222333' }, cookies: owner });
+    try {
+      const boot = await call('GET', '/api/bootstrap');
+      assert.equal(boot.data.settings.helpPhone, '0711222333');
+    } finally {
+      await call('PUT', '/api/admin/settings', { body: { phone: '' }, cookies: owner });
+    }
+  });
+});
+
+/* -------------------------------------------------------------------------- */
 describe('role isolation', { skip: up ? false : 'no server' }, () => {
   test('staff cannot reach any owner endpoint', async () => {
     const staff = await loginStaff();

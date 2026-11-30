@@ -100,6 +100,7 @@ export function orderCard(o) {
       <b class="num">${esc(o.id)}</b>
       <span class="row" style="gap:6px;flex-wrap:wrap">${overdueBadge(o)}${statusBadge(o)}</span>
     </header>
+    ${o.claimedReceipt && !o.paid ? `<p class="small" style="color:var(--accent);margin:4px 0 0"><b>M-Pesa code claimed: ${esc(o.claimedReceipt)}</b> — verify before dispatch</p>` : ''}
     ${customerBlock(o)}
     <p class="order-items">${items || '<span class="muted">No items</span>'}${more}</p>
     <footer>
@@ -239,7 +240,11 @@ export function staffDashboardView(board) {
       <p class="muted small" style="margin-top:24px">
         ${plural(counts.all ?? all.length, 'order')} in the last window ·
         Expected turnaround ${board.settings?.expectedMinutes ?? 90} min ·
-        ${board.offlinePayments ? 'Manual M-Pesa receipts are ON' : 'Payment is confirmed by M-Pesa only'}
+        ${
+          board.manualMpesaConfigured
+            ? 'Lipa na M-Pesa receipts are ON (Pochi/Till/Paybill)'
+            : 'Payment is confirmed by M-Pesa only'
+        }
       </p>
     </main>
   </div>`;
@@ -343,6 +348,11 @@ export function staffOrderDialog(detail) {
         <p class="small ${o.paid ? '' : 'err'}">
           ${o.paid ? `Paid · receipt ${esc(o.receipt)}${o.paymentMethod ? ` (${esc(o.paymentMethod)})` : ''}` : 'Not paid yet'}
         </p>
+        ${
+          !o.paid && o.claimedReceipt
+            ? `<p class="small" style="color:var(--accent)"><b>Customer submitted M-Pesa code: ${esc(o.claimedReceipt)}</b><br>The owner must match this code against the M-Pesa message, or record the receipt from M-Pesa, before payment can be confirmed.</p>`
+            : ''
+        }
         ${o.rider ? `<p class="small">Rider: <b>${esc(o.rider.name)}</b> · <span class="num">${esc(o.rider.phone)}</span></p>` : ''}
       </section>
     </div>

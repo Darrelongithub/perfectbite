@@ -687,9 +687,11 @@ export function ownerMpesa(data = {}) {
       </div>
       <div class="kv-grid">
         <div><span>Automated STK push</span><b>${st.stkLive ? `On · ${esc(st.mode)} mode` : 'Not configured'}</b></div>
+        <div><span>Pochi la Biashara</span><b>${data.pochi ? esc(data.pochi) : '—'}</b></div>
         <div><span>Till</span><b>${data.till ? esc(data.till) : '—'}</b></div>
         <div><span>Paybill</span><b>${data.paybill ? esc(data.paybill) : '—'}</b></div>
         <div><span>Account</span><b>${data.account ? esc(data.account) : '—'}</b></div>
+        <div><span>Help line</span><b>${data.helpPhone ? esc(data.helpPhone) : '— (falls back to storefront phone)'}</b></div>
         <div><span>Manual receipts</span><b>${data.offline ? 'Allowed' : 'Off'}</b></div>
         <div><span>Public key</span><b>${paystack.publicKeyConfigured ? 'Saved' : '—'}</b></div>
       </div>
@@ -700,8 +702,15 @@ export function ownerMpesa(data = {}) {
     </section>
 
     <form class="panel stack" data-form="mpesa" novalidate style="align-items:stretch">
-      <h2>M-Pesa payment settings</h2>
+      <h2>Lipa na M-Pesa (shown to customers)</h2>
+      <p class="small">These options appear on the order tracker the moment the M-Pesa prompt fails or is skipped. If the customer pays this way, they paste the M-Pesa confirmation code on the tracker, and it shows up here as a claim for you to verify against your M-Pesa messages before releasing the pack.</p>
       <div class="form-grid">
+        ${field('k-pochi', 'Pochi la Biashara number', {
+          type: 'tel',
+          value: data.pochi ?? '',
+          hint: '07XX XXX XXX — customers choose “Pochi la Biashara” in Lipa na M-Pesa',
+          attrs: 'inputmode="tel" maxlength="15"',
+        })}
         ${field('k-till', 'Till number (Buy Goods)', {
           value: data.till ?? '',
           hint: 'e.g. 5432100',
@@ -717,16 +726,23 @@ export function ownerMpesa(data = {}) {
           hint: 'e.g. Perfect Bite',
           attrs: 'maxlength="40"',
         })}
+        ${field('k-help', 'Help line for delayed M-Pesa confirmations', {
+          type: 'tel',
+          value: data.helpPhone ?? '',
+          hint: 'Shown to customers waiting for the M-Pesa SMS — e.g. 07XX XXX XXX. Blank = storefront phone / WhatsApp',
+          attrs: 'inputmode="tel" maxlength="15"',
+          cls: 'full',
+        })}
         ${field('k-pk', 'Paystack public key (optional)', {
           value: data.publicKey ?? '',
           hint: 'pk_live_… or pk_test_…',
           attrs: 'autocapitalize="none" spellcheck="false" maxlength="120"',
         })}
-        ${field('k-instructions', 'Payment instructions shown to customers', {
+        ${field('k-instructions', 'Extra payment instructions (optional)', {
           value: data.instructions ?? '',
           area: true,
           cls: 'full',
-          hint: 'e.g. Pay to Till 5432100 and submit your M-Pesa confirmation code',
+          hint: 'e.g. Include your order number (PB-…) in the M-Pesa message, or “Pay exact amount”',
           attrs: 'maxlength="400"',
         })}
       </div>
@@ -826,7 +842,7 @@ export function ownerSettings(settings = {}, data = {}) {
         attrs: 'maxlength="180"',
       })}
       <button class="btn go sm">Save contact details</button>
-      <p class="muted small">M-Pesa Till, Paybill and payment instructions live in the
+      <p class="muted small">Pochi la Biashara, Till, Paybill, the customer help line and payment instructions live in the
         <a class="link" href="/admin/mpesa">M-Pesa</a> section.</p>
     </form>
 

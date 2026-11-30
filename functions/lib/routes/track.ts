@@ -17,7 +17,7 @@ import {
   assertSameOrigin,
   json,
 } from '../http';
-import { getSettings, normalizeOrderId, normalizePhone } from '../catalog';
+import { getSettings, normalizeOrderId, normalizePhone, resolveHelpPhone } from '../catalog';
 import { group, type Handler, type Ctx } from '../route';
 import {
   claimCustomerReceipt,
@@ -95,8 +95,20 @@ const getOrder: Handler = async (ctx) => {
   const { order, items, viewer } = await requireViewer(ctx);
   const settings = await getSettings(ctx.env);
   const offlinePayments = settings.offline === '1';
-
-  const etag = `"${order.id}-${order.status}-${order.updated_at}-${offlinePayments ? 1 : 0}"`;
+  const mpesa = {
+    till: settings.mpesa_till ?? '',
+    paybill: settings.mpesa_paybill ?? '',
+    account: settings.mpesa_account ?? '',
+    instructions: settings.mpesa_instructions ?? '',
+    pochi: settings.mpesa_pochi ?? '',
+    helpPhone: resolveHelpPhone(settings),
+  };
+  // Config values are normalised digits/phones (they are validated at write
+  // time); encode them anyway so the ETag is always a safe quoted string.
+  const cfgSig = encodeURIComponent(
+    [mpesa.till, mpesa.paybill, mpesa.pochi, mpesa.helpPhone, offlinePayments ? 1 : 0].join('|'),
+  );
+  const etag = `"${order.id}-${order.status}-${order.updated_at}-${cfgSig}"`;
   if (ctx.request.headers.get('if-none-match') === etag) {
     return new Response(null, { status: 304, headers: { etag, 'cache-control': 'no-store' } });
   }
@@ -108,12 +120,7 @@ const getOrder: Handler = async (ctx) => {
       canPay: viewer.canPay,
       paystackLive: stkLive(ctx.env),
       offlinePayments,
-      mpesa: {
-        till: settings.mpesa_till ?? '',
-        paybill: settings.mpesa_paybill ?? '',
-        account: settings.mpesa_account ?? '',
-        instructions: settings.mpesa_instructions ?? '',
-      },
+      mpesa,
       privileged: viewer.privileged,
     },
     { cacheSeconds: 0, headers: { etag } },
@@ -187,7 +194,7 @@ const pay: Handler = async (ctx) => {
 
   if (!stkLive(ctx.env)) {
     throw conflict(
-      'Automated M-Pesa prompts are not switched on yet. Use manual M-Pesa instructions if shown, or message us on WhatsApp.',
+      'Automated M-Pesa prompts are not switched on yet. Use the Lipa na M-Pesa options shown on this page, or call the help line.',
     );
   }
 

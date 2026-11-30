@@ -287,6 +287,9 @@ dialog .panel{background:var(--surface)}
 .pay-state{border:1.5px dashed var(--line);border-radius:16px;padding:16px;width:100%;display:flex;flex-direction:column;gap:10px}
 .pay-state.pending{border-color:#d4af37;background:#d4af3710}
 .pay-state .row{gap:8px}
+.pay-wait{border-left:3px solid #d4af37;padding-left:10px;margin:0}
+.lipa-list{list-style:disc}
+.lipa-list b{font-weight:600}
 .spinner{width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;display:inline-block;animation:spin .8s linear infinite}
 @keyframes spin{to{rotate:360deg}}
 

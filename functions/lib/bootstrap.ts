@@ -6,7 +6,7 @@
  * or internal revenue data.
  */
 import type { Env } from './types';
-import { getSettings, listAreas, listProducts, toPublicProduct } from './catalog';
+import { getSettings, listAreas, listProducts, resolveHelpPhone, toPublicProduct } from './catalog';
 import { stkLive } from './paystack';
 import { getOverdueSettings } from './orders';
 import { pricingTokens } from '../../src/pricing.js';
@@ -23,8 +23,13 @@ export async function buildBootstrap(env: Env) {
   const mpesaTill = settings.mpesa_till ?? '';
   const mpesaPaybill = settings.mpesa_paybill ?? '';
   const mpesaAccount = settings.mpesa_account ?? 'Perfect Bite';
+  const mpesaPochi = settings.mpesa_pochi ?? '';
+  const helpPhone = resolveHelpPhone(settings);
   const manualPaymentEnabled =
-    settings.offline === '1' || Boolean(mpesaTill.trim()) || Boolean(mpesaPaybill.trim());
+    settings.offline === '1' ||
+    Boolean(mpesaTill.trim()) ||
+    Boolean(mpesaPaybill.trim()) ||
+    Boolean(mpesaPochi.trim());
   const pricing = pricingTokens(products, areaRows);
 
   return {
@@ -40,6 +45,8 @@ export async function buildBootstrap(env: Env) {
       mpesaPaybill,
       mpesaAccount,
       mpesaInstructions: settings.mpesa_instructions ?? '',
+      mpesaPochi,
+      helpPhone,
       manualPaymentEnabled,
     },
     paystackLive,

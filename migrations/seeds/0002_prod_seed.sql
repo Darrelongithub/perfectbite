@@ -53,6 +53,8 @@ INSERT OR IGNORE INTO settings (key, value, is_public, updated_at) VALUES
   ('mpesa_paybill',     '',                                            1, 1730000000000),
   ('mpesa_account',     'Perfect Bite',                                1, 1730000000000),
   ('mpesa_instructions','',                                            1, 1730000000000),
+  ('mpesa_pochi',        '',                                            1, 1730000000000),
+  ('help_phone',         '',                                            1, 1730000000000),
   ('expected_minutes',  '90',                                          1, 1730000000000),
   ('delivery_note',     'Same-day across Nairobi · order before 5 pm', 1, 1730000000000);
 

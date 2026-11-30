@@ -92,6 +92,7 @@ function pageTitle(r) {
 /* -------------------------------------------------------------------------- */
 let staffSession = null;
 let adminSessionChecked = false;
+let staffBoardSignature = '';
 let ownerConfigured = true;
 
 const loginHint = () =>
@@ -172,7 +173,10 @@ function navigate({ first = false } = {}) {
   closeDialog();
   if (changed) state.errors = {};
   if (r.name !== 'track') stopPolling();
-  if (r.name !== 'kitchen') stopStaffPolling();
+  if (r.name !== 'kitchen') {
+    stopStaffPolling();
+    staffBoardSignature = '';
+  }
 
   renderHeader(r);
   renderFooter(r);
@@ -277,6 +281,44 @@ function loadKitchen() {
   return '<div class="dash-loading"><p class="muted">Loading your orders…</p></div>';
 }
 
+/**
+ * Redraw the staff board only when its data changed. Rendering every four
+ * seconds used to wipe the search box and steal focus while a staff member
+ * was typing. Focus and caret are restored when a redraw is needed.
+ */
+function renderStaffBoard(board, { force = false } = {}) {
+  if (currentRoute.name !== 'kitchen' || !board) return;
+  const signature = JSON.stringify({
+    staff: board.staff,
+    orders: board.orders,
+    completed: board.completed,
+    cancelled: board.cancelled,
+    counts: board.counts,
+    offline: board.offlinePayments,
+  });
+  if (!force && signature === staffBoardSignature) return;
+  staffBoardSignature = signature;
+
+  const active = document.activeElement;
+  const bind = active?.dataset?.bind;
+  const caret = active?.selectionStart ?? null;
+  const main = $('#main');
+  if (!main) return;
+  main.innerHTML = staffDashboardView(board);
+  if (bind === 'staffQuery') {
+    const input = main.querySelector('[data-bind=staffQuery]');
+    if (input) {
+      input.focus();
+      const at = caret ?? input.value.length;
+      try {
+        input.setSelectionRange(at, at);
+      } catch {
+        /* not a text input */
+      }
+    }
+  }
+}
+
 async function afterKitchenRender() {
   if (!staffSession) return;
   if (staffSession.accountRole === 'admin') {
@@ -293,8 +335,7 @@ async function afterKitchenRender() {
       const hasNew = fresh.some((id) => !state.fresh.has(id));
       if (hasNew && soundEnabled()) beep();
       for (const id of fresh) state.fresh.add(id);
-      const main = $('#main');
-      if (main) main.innerHTML = staffDashboardView(board);
+      renderStaffBoard(board);
     },
     (err) => {
       if (err?.status === 401) {
@@ -607,9 +648,21 @@ function mountWheel() {
 /* -------------------------------------------------------------------------- */
 let trackedOrder = null;
 let trackedMpesa = null;
+/**
+ * One request id per unchanged checkout. If the network drops after the server
+ * created the order, pressing Place order again reuses this id and the server
+ * returns the same order instead of creating a second one.
+ */
+let pendingOrderRequest = null;
 
 async function openTracker(id, token) {
   state.payOtpRef = null;
+  /* Receipt and OTP drafts belong to one order, never to the next. */
+  if (trackedOrder?.id !== id) {
+    delete state.drafts['claim-receipt'];
+    delete state.drafts['pay-otp'];
+    state.errors = {};
+  }
   const capability = access.get(id) ?? (token ? { token } : null);
   if (capability?.token && !access.get(id)) access.grant(id, capability.token, capability.phone);
   const main = $('#main');
@@ -826,13 +879,13 @@ const ACT = {
     setSound(!soundEnabled());
     if (soundEnabled()) beep();
     const board = kitchenBoard();
-    if (board) $('#main').innerHTML = staffDashboardView(board);
+    if (board) renderStaffBoard(board, { force: true });
   },
   'staff-refresh': async () => {
     try {
       const board = await api.staffBoard(0);
       rememberBoard(board);
-      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
+      renderStaffBoard(board, { force: true });
       toast('Orders refreshed.');
     } catch (err) {
       toast(err.message, 'err');
@@ -841,9 +894,10 @@ const ACT = {
   'staff-filter': (key) => {
     setStaffFilter(key);
     const board = kitchenBoard();
-    if (board) $('#main').innerHTML = staffDashboardView(board);
+    if (board) renderStaffBoard(board, { force: true });
   },
   'staff-open': async (id) => {
+    clearDrafts(`st-${id}`, `rn-${id}`, `rp-${id}`, `cr-${id}`);
     try {
       const detail = await api.staffOrder(id);
       openDialog('mid', staffOrderDialog(detail), `Order ${id}`);
@@ -859,7 +913,7 @@ const ACT = {
       closeDialog();
       const board = await api.staffBoard(0);
       rememberBoard(board);
-      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
+      renderStaffBoard(board, { force: true });
     } catch (err) {
       toast(err.message, 'err');
     }
@@ -886,6 +940,7 @@ const ACT = {
   'owner-staff-edit': (id) => {
     const account = (ownerTabData.team?.staff?.staff ?? []).find((s) => s.id === id);
     if (!account) return;
+    clearDrafts('se-name', 'se-username', 'se-role');
     openDialog('mid', ownerStaffDialog(account), `Edit ${account.name}`);
   },
   'owner-mpesa-test': async () => {
@@ -941,6 +996,7 @@ const ACT = {
   },
   'owner-staff-pin': (id) => {
     const person = (ownerTabData.team?.staff?.staff ?? []).find((s) => s.id === id);
+    clearDrafts('newpin');
     openDialog(
       'mid',
       `<h2 style="font-size:30px">Reset ${esc(person?.name ?? 'account')}’s password</h2>
@@ -996,11 +1052,13 @@ const ACT = {
   },
   'owner-order-detail': async (id) => {
     const detail = await api.adminOrderDetail(id);
+    clearDrafts('ost-status', 'ost-rider', 'ost-rider-phone', 'ost-reason', 'on-note', 'oc-reason');
     openDialog('mid', ownerOrderDetailDialog(detail), `Order ${id}`);
   },
   'owner-receipt': (id) => {
     const existing = (ownerTabData.orders?.orders ?? []).find((o) => o.id === id);
     const prefill = existing?.claimed_receipt ?? '';
+    clearDrafts('or-receipt');
     if (prefill) state.drafts['or-receipt'] = prefill;
     openDialog(
       'mid',
@@ -1015,6 +1073,7 @@ const ACT = {
     );
   },
   'owner-dispatch': (id) => {
+    clearDrafts('or-rider-name', 'or-rider-phone');
     openDialog(
       'mid',
       `<h2 style="font-size:30px">Hand ${esc(id)} to a rider</h2>
@@ -1067,10 +1126,15 @@ async function refreshTracker(id) {
   }
 }
 
+/** Dialog forms are transient: never reopen one with another visit's values. */
+function clearDrafts(...keys) {
+  for (const key of keys) delete state.drafts[key];
+}
+
 async function refreshKitchen() {
   const board = await api.staffBoard(0);
   rememberBoard(board);
-  if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
+  renderStaffBoard(board, { force: true });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1121,14 +1185,28 @@ const FORM = {
       focusFirstError();
       return;
     }
+    if (bag.dropped() > 0) {
+      toast('Some items are sold out. Remove them from your bag to order.', 'err');
+      render();
+      return;
+    }
     const placeBtn = document.getElementById('placeOrder');
     if (placeBtn) placeBtn.disabled = true;
     form.querySelectorAll('button').forEach((b) => (b.disabled = true));
-    const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const payload = orderPayload(customer, phone);
+    const signature = JSON.stringify({ items: payload.items, phone });
+    if (!pendingOrderRequest || pendingOrderRequest.signature !== signature) {
+      pendingOrderRequest = {
+        id: `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+        signature,
+      };
+    }
+    const requestId = pendingOrderRequest.id;
 
     try {
-      const res = await api.createOrder(orderPayload(customer, phone), requestId);
+      const res = await api.createOrder(payload, requestId);
       const order = res.order;
+      pendingOrderRequest = null;
       access.grant(order.id, order.trackingToken, phone);
       state.lastOrder = order;
       if (customer['c-save'] !== false && customer['c-save'] !== 'false') {
@@ -1153,6 +1231,8 @@ const FORM = {
     } catch (err) {
       if (placeBtn) placeBtn.disabled = false;
       form.querySelectorAll('button').forEach((b) => (b.disabled = false));
+      /* A 409 means the key was spent by another phone; never reuse it. */
+      if (err instanceof ApiError && err.status === 409) pendingOrderRequest = null;
       if (err instanceof ApiError && Object.keys(err.fields ?? {}).length) {
         state.errors = err.fields;
         render();
@@ -1237,7 +1317,7 @@ const FORM = {
     setStaffQuery(q);
     const board = kitchenBoard();
     if (board) {
-      $('#main').innerHTML = staffDashboardView(board);
+      renderStaffBoard(board, { force: true });
       const input = $('#main [data-bind=staffQuery]');
       if (input) {
         input.focus();
@@ -1261,7 +1341,7 @@ const FORM = {
       toast(res.message ?? `Order ${id} updated.`);
       const board = await api.staffBoard(0);
       rememberBoard(board);
-      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
+      renderStaffBoard(board, { force: true });
     } catch (err) {
       state.errors = err.fields ?? {};
       toast(err.message, 'err');

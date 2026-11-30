@@ -9,6 +9,7 @@
  */
 import type { Env, ProductRow } from './types';
 import { getSettings, listAreas, listProducts, toPublicProduct } from './catalog';
+import { stkLive } from './paystack';
 import { BRAND, COMPARISON, DEFAULT_FAQ } from '../../src/seo-copy.js';
 import { pricingTokens, resolveFaq } from '../../src/pricing.js';
 
@@ -196,7 +197,17 @@ export async function buildContext(
     getSettings(env),
   ]);
 
-  const pricing = pricingTokens(products, areaRows);
+  const pricing = pricingTokens(products, areaRows, {
+    live: stkLive(env),
+    till: settings.mpesa_till ?? '',
+    paybill: settings.mpesa_paybill ?? '',
+    pochi: settings.mpesa_pochi ?? '',
+    manual:
+      settings.offline === '1' ||
+      Boolean((settings.mpesa_till ?? '').trim()) ||
+      Boolean((settings.mpesa_paybill ?? '').trim()) ||
+      Boolean((settings.mpesa_pochi ?? '').trim()),
+  });
   const livePrices = products.map((p) => p.price).filter((n) => Number.isFinite(n) && n > 0);
   const priceRange = livePrices.length
     ? `KES ${Math.min(...livePrices).toLocaleString('en-KE')} – ${Math.max(...livePrices).toLocaleString('en-KE')}`
@@ -330,7 +341,7 @@ function flavourSection(ctx: RenderContext) {
 </section>`;
 }
 
-function howSection() {
+function howSection(ctx: RenderContext) {
   return `<section class="journey waves section" id="how" aria-labelledby="how-h">
   <div class="wrap">
     <div class="head">
@@ -341,7 +352,7 @@ function howSection() {
     <ol>
       <li><h3>Our own spice mix</h3><p class="muted">Made by hand in Nairobi, no fillers.</p></li>
       <li><h3>Made fresh daily</h3><p class="muted">Order online. We cook and pack it fresh.</p></li>
-      <li><h3>Pay when ready</h3><p class="muted">No payment until we send the M-Pesa prompt.</p></li>
+      <li><h3>Pay when ready</h3><p class="muted">${esc(ctx.pricing.paymentPromise)}</p></li>
       <li><h3>Delivered to your door</h3><p class="muted">Across Nairobi, straight from our kitchen. Follow it live.</p></li>
     </ol>
   </div>
@@ -400,7 +411,7 @@ export async function renderLanding(ctx: RenderContext, meta: PageMeta): Promise
     heroSection(ctx, meta),
     comparisonSection(),
     flavourSection(ctx),
-    howSection(),
+    howSection(ctx),
     cookingSection(),
     faqSection(ctx),
     closingSection(ctx),
@@ -441,7 +452,7 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
     </article>`,
     )
     .join('')}</div>
-  <p class="muted center">Nothing is charged now. We send the M-Pesa prompt when your pack is packed.</p>
+  <p class="muted center">${esc(ctx.pricing.paymentPromise)}</p>
 
   <section class="section" aria-labelledby="how-order-h">
     <h2 id="how-order-h">How ordering works</h2>
@@ -449,7 +460,7 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
       <li><b>Pick your packs.</b> Every pack is 800&nbsp;g, roughly 8–10 thick sausages — enough for four people as a main, or six alongside a choma spread.</li>
       <li><b>Tell us where.</b> Choose your Nairobi estate and the delivery fee appears before you commit. Pickup Mtaani is the cheapest option if you are passing through town.</li>
       <li><b>We cook and pack it.</b> Most orders are packed within the hour, and your tracking link shows exactly which stage the kitchen is on.</li>
-      <li><b>You pay by M-Pesa, only when it is packed.</b> Enter your M-Pesa PIN when prompted and the rider is released.</li>
+      <li><b>You pay by M-Pesa, only when it is packed.</b> ${esc(ctx.pricing.paymentStep)}</li>
     </ol>
   </section>
 

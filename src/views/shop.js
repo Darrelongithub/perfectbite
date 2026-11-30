@@ -2,6 +2,7 @@
  * Bag drawer and Nairobi checkout page.
  */
 import { state, bag, me, ksh, plural, normalisePhone } from '../store.js';
+import { paymentFromBoot, paymentTokens } from '../pricing.js';
 import { esc, icon, field, val, qtyBox, emptyBag, productImage, toast } from '../ui.js';
 
 /* -------------------------------------------------------------------------- */
@@ -66,6 +67,8 @@ export function checkoutView() {
   const area = areas.find((a) => a.name === c.area);
   const subtotal = bag.subtotal();
   const total = subtotal + (area ? area.fee : 0);
+  const payment = paymentTokens(paymentFromBoot(state.boot));
+  const dropped = bag.dropped();
   const f = (k, label, opts = {}) => field(`c-${k}`, label, { value: saved[k], ...opts });
 
   return `<div class="wrap page">
@@ -119,10 +122,11 @@ export function checkoutView() {
       <div class="sum" style="margin-top:16px"><span>Subtotal</span><span class="num nowrap">${ksh(subtotal)}</span></div>
       <div class="sum"><span>Delivery</span><span class="num nowrap">${area ? ksh(area.fee) : 'Choose an area'}</span></div>
       <div class="sum total"><span>Total</span><span class="num nowrap">${ksh(total)}</span></div>
-      <button class="btn go wide" form="orderForm" id="placeOrder">
-        Place order · pay when ready
+      ${dropped > 0 ? `<p class="err-block small" role="status">${plural(dropped, 'item')} in your bag ${dropped === 1 ? 'is' : 'are'} sold out. Remove ${dropped === 1 ? 'it' : 'them'} to place this order.</p>` : ''}
+      <button class="btn go wide" form="orderForm" id="placeOrder" ${dropped > 0 ? 'disabled' : ''}>
+        Place order
       </button>
-      <p class="muted" style="margin-top:14px;text-align:center">Nothing is charged now. We send an M-Pesa prompt when your order is ready.</p>
+      <p class="muted" style="margin-top:14px;text-align:center">${esc(payment.paymentPromise)}</p>
     </aside>
   </div>
 </div>`;

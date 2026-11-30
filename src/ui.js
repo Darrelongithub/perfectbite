@@ -86,7 +86,16 @@ export function field(key, label, opts = {}) {
   }</div>`;
 }
 
-export const val = (key, fallback = '') => String(state.drafts[key] ?? fallback).trim();
+export const val = (key, fallback = '') => {
+  if (state.drafts[key] !== undefined && state.drafts[key] !== null) {
+    return String(state.drafts[key]).trim();
+  }
+  if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+    const el = document.getElementById(`i-${key}`);
+    if (el) return String(el.type === 'checkbox' ? el.checked : el.value).trim();
+  }
+  return String(fallback).trim();
+};
 
 /* -------------------------------------------------------------------------- */
 /* Toast                                                                      */

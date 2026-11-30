@@ -5,11 +5,12 @@
  * and client hydration stay in parity.
  */
 import { COMPARISON, DEFAULT_FAQ } from '../seo-copy.js';
-import { pricingTokens, resolveFaq } from '../pricing.js';
+import { pricingTokens, paymentFromBoot, resolveFaq } from '../pricing.js';
 import { state, bag, ksh } from '../store.js';
 import { esc, icon, btn, qtyBox, productImage } from '../ui.js';
 
-const copyTokens = () => pricingTokens(state.boot?.products ?? [], state.boot?.areas ?? []);
+const copyTokens = () =>
+  pricingTokens(state.boot?.products ?? [], state.boot?.areas ?? [], paymentFromBoot(state.boot));
 const FAQ = () => resolveFaq(DEFAULT_FAQ, copyTokens());
 
 const addButton = (p, label = 'Add to bag', cls = 'go', act = 'add') =>
@@ -100,7 +101,7 @@ function howSection() {
     <ol>
       <li><h3>Our own spice mix</h3><p class="muted">Made by hand in Nairobi, no fillers.</p></li>
       <li><h3>Made fresh daily</h3><p class="muted">Order online. We cook and pack it fresh.</p></li>
-      <li><h3>Pay when ready</h3><p class="muted">No payment until we send the M-Pesa prompt.</p></li>
+      <li><h3>Pay when ready</h3><p class="muted">${esc(copyTokens().paymentPromise)}</p></li>
       <li><h3>Delivered to your door</h3><p class="muted">Across Nairobi, straight from our kitchen. Follow it live.</p></li>
     </ol>
   </div>
@@ -230,7 +231,7 @@ export function orderView() {
     })
     .join('')}</div>
   <div class="order-foot">
-    <p class="muted">Nothing is charged now. We send the M-Pesa prompt when your pack is packed.</p>
+    <p class="muted">${esc(copyTokens().paymentPromise)}</p>
     ${
       inBag
         ? `<a class="btn go big" href="/checkout">Checkout · ${inBag} item${inBag === 1 ? '' : 's'}</a>`

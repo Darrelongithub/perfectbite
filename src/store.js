@@ -64,8 +64,29 @@ export const state = {
 /* -------------------------------------------------------------------------- */
 /* Bag                                                                        */
 /* -------------------------------------------------------------------------- */
+/**
+ * A bag read from storage is user input: it may have been edited, written by
+ * an older build, or half-saved when storage filled up. Normalise it so totals
+ * can never become NaN or negative.
+ */
+function sanitiseLines(raw) {
+  if (!Array.isArray(raw)) return [];
+  const merged = new Map();
+  for (const row of raw) {
+    if (!row || typeof row !== 'object') continue;
+    const id = typeof row.id === 'string' ? row.id.trim().slice(0, 64) : '';
+    const qty = Math.trunc(Number(row.qty));
+    if (!id || !Number.isFinite(qty) || qty < 1) continue;
+    const note = typeof row.note === 'string' ? row.note.trim().slice(0, 120) : '';
+    const key = `${id}\u0000${note}`;
+    const prev = merged.get(key);
+    merged.set(key, { id, note, qty: Math.min(20, (prev?.qty ?? 0) + qty) });
+  }
+  return [...merged.values()];
+}
+
 export const bag = {
-  lines: read(KEY.bag, []),
+  lines: sanitiseLines(read(KEY.bag, [])),
 
   save() {
     write(KEY.bag, this.lines);
@@ -77,8 +98,15 @@ export const bag = {
     const products = new Map((state.boot?.products ?? []).map((p) => [p.id, p]));
     return this.lines.filter((l) => {
       const p = products.get(l.id);
-      return p && p.available;
+      return p && p.available && Number.isFinite(l.qty) && l.qty > 0;
     });
+  },
+
+  /** Lines that exist in storage but cannot be ordered right now. */
+  dropped() {
+    // Before the catalogue arrives every line would look unavailable.
+    if (!Array.isArray(state.boot?.products) || !state.boot.products.length) return 0;
+    return this.lines.length - this.live().length;
   },
 
   product(id) {
@@ -104,9 +132,11 @@ export const bag = {
   add(id, qty = 1, note = '') {
     const p = this.product(id);
     if (!p || !p.available) return false;
+    const n = Math.trunc(Number(qty));
+    if (!Number.isFinite(n) || n < 1) return false;
     const line = this.lines.find((l) => l.id === id && l.note === note);
-    if (line) line.qty = Math.min(20, line.qty + qty);
-    else this.lines.push({ id, qty: Math.min(20, qty), note });
+    if (line) line.qty = Math.min(20, line.qty + n);
+    else this.lines.push({ id, qty: Math.min(20, n), note });
     this.save();
     return true;
   },
@@ -114,7 +144,9 @@ export const bag = {
   setQty(index, qty) {
     const line = this.lines[index];
     if (!line) return;
-    line.qty = Math.max(1, Math.min(20, qty));
+    const n = Math.trunc(Number(qty));
+    if (!Number.isFinite(n)) return;
+    line.qty = Math.max(1, Math.min(20, n));
     this.save();
   },
 

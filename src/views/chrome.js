@@ -73,12 +73,15 @@ export function renderFooter(route) {
     return;
   }
 
-  const { whatsapp, phone, deliveryNote } = state.boot?.settings ?? {};
+  const { whatsapp, phone, helpPhone, deliveryNote } = state.boot?.settings ?? {};
   const contact = [
     whatsapp
       ? `<li><a href="https://wa.me/254${esc(String(whatsapp).slice(1))}" target="_blank" rel="noopener">WhatsApp ${esc(whatsapp)}</a></li>`
       : '',
     phone ? `<li><a href="tel:${esc(phone)}">Call ${esc(phone)}</a></li>` : '',
+    helpPhone && helpPhone !== phone
+      ? `<li><a href="tel:${esc(helpPhone)}">Help line ${esc(helpPhone)}</a></li>`
+      : '',
   ].join('');
 
   foot.innerHTML = `<div class="waves" aria-hidden="true"></div>

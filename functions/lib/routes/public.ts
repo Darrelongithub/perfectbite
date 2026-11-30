@@ -1,7 +1,7 @@
 /**
  * Public storefront endpoints. No session, no secrets, no cross-customer data.
  */
-import { ok, readJson, badRequest, clientIp, assertSameOrigin } from '../http';
+import { ok, readJson, badRequest, conflict, clientIp, assertSameOrigin } from '../http';
 import { buildBootstrap } from '../bootstrap';
 import { listAreas, listProducts, normalizePhone, priceCart, toPublicProduct } from '../catalog';
 import { group, type Handler } from '../route';
@@ -75,23 +75,21 @@ const create: Handler = async ({ request, env }) => {
   if (county !== 'Nairobi') fields['c-county'] = 'We deliver across Nairobi only for now.';
   if (Object.keys(fields).length) throw badRequest('Check the highlighted fields.', fields);
 
-  const priced = await priceCart(env, items, area);
-  if (!priced.area) {
-    throw badRequest('That area changed. Choose again.', {
-      'c-area': 'That area changed. Choose again.',
-    });
-  }
-
-  /* Idempotency: a repeated requestId returns the order already created. */
+  /*
+   * Idempotency comes before pricing: if the network dropped after the order
+   * was created, a retry must return that order even when a price changed or a
+   * line sold out in the meantime.
+   */
   const requestKey = body.requestId ? String(body.requestId).slice(0, 64) : null;
   if (requestKey) {
     const existing = await env.DB.prepare(
-      'SELECT id, tracking_token, total, subtotal, discount, fee, status FROM orders WHERE request_key = ?',
+      'SELECT id, tracking_token, customer_phone, total, subtotal, discount, fee, status FROM orders WHERE request_key = ?',
     )
       .bind(requestKey)
       .first<{
         id: string;
         tracking_token: string;
+        customer_phone: string;
         total: number;
         subtotal: number;
         discount: number;
@@ -99,6 +97,14 @@ const create: Handler = async ({ request, env }) => {
         status: number;
       }>();
     if (existing) {
+      /*
+       * A request id belongs to the customer who first used it. Returning the
+       * order (and its tracking token) to a different phone would leak another
+       * customer's order if a request id ever became known.
+       */
+      if (normalizePhone(existing.customer_phone) !== phone) {
+        throw conflict('That request has already been used. Refresh and try again.');
+      }
       return ok(
         {
           order: {
@@ -115,6 +121,13 @@ const create: Handler = async ({ request, env }) => {
         { cacheSeconds: 0 },
       );
     }
+  }
+
+  const priced = await priceCart(env, items, area);
+  if (!priced.area) {
+    throw badRequest('That area changed. Choose again.', {
+      'c-area': 'That area changed. Choose again.',
+    });
   }
 
   const created = await createOrder(

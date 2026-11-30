@@ -6,10 +6,9 @@
  *   → 3 Payment confirmed → 4 Out for delivery → 5 Delivered
  *
  * Rules enforced here (and mirrored by CHECK constraints in 0001_init.sql):
- *   • one step at a time, never backwards
  *   • 2 → 3 ONLY through markPaid() (Paystack webhook/verify, or verified
  *     offline M-Pesa receipt recorded by authorized staff/owner)
- *   • 3 → 4 requires status === 3 AND a non-empty receipt locked to the order
+ *   • 3 → 4 and → 5 require a non-empty receipt locked to the order
  *   • a receipt string is globally unique (UNIQUE index), so replay fails
  */
 import type { Env, OrderItemRow, OrderRow, Role } from './types';
@@ -44,12 +43,6 @@ export const STATUS_SHORT = [
   'Delivered',
 ] as const;
 
-/**
- * Staff/owner-facing labels (migration 0007 redesign). The customer tracker
- * keeps STATUS_LABELS above; dashboards use these friendlier names. Index
- * matches the internal status number. "Accepted" is status 1's first moment:
- * the UI offers an explicit Accept button that moves 0 → 1.
- */
 export const STAFF_STATUS_LABELS = [
   'Pending',
   'Preparing',
@@ -110,29 +103,25 @@ export function parseStaffStatus(input: unknown): number | 'cancelled' | null {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Overdue detection                                                          */
+/* Turnaround & overdue detection                                             */
 /* ------------------------------------------------------------------------- */
 
 export interface OverdueSettings {
-  overdueMinutes: number;
   expectedMinutes: number;
 }
 
 export async function getOverdueSettings(env: Env): Promise<OverdueSettings> {
   try {
-    const { results } = await env.DB.prepare(
-      "SELECT key, value FROM settings WHERE key IN ('overdue_minutes', 'expected_minutes')",
-    ).all<{ key: string; value: string }>();
-    const map = Object.fromEntries((results ?? []).map((r) => [r.key, r.value]));
-    const overdue = Number(map.overdue_minutes);
-    const expected = Number(map.expected_minutes);
+    const row = await env.DB.prepare(
+      "SELECT value FROM settings WHERE key = 'expected_minutes'",
+    ).first<{ value: string }>();
+    const expected = Number(row?.value);
     return {
-      overdueMinutes: Number.isFinite(overdue) && overdue >= 5 && overdue <= 1440 ? overdue : 60,
       expectedMinutes:
         Number.isFinite(expected) && expected >= 15 && expected <= 1440 ? expected : 90,
     };
   } catch {
-    return { overdueMinutes: 60, expectedMinutes: 90 };
+    return { expectedMinutes: 90 };
   }
 }
 
@@ -169,7 +158,6 @@ export type ActorType = 'staff' | 'owner' | 'customer' | 'system';
 
 export interface Actor {
   type: ActorType;
-  /** display label for the audit log, e.g. "Cook A" */
   name: string;
 }
 
@@ -238,7 +226,6 @@ export function publicOrder(order: OrderRow, items: OrderItemRow[]) {
     discount: order.discount,
     fee: order.fee,
     total: order.total,
-    coupon: order.coupon_code,
     paid: order.status >= 3 && Boolean(order.receipt),
     receipt: order.receipt,
     claimedReceipt: order.claimed_receipt ?? null,
@@ -267,8 +254,7 @@ export function publicOrder(order: OrderRow, items: OrderItemRow[]) {
 /**
  * The staff-ticket shape: full order details staff need, nothing they must
  * not see. Deliberately carries no revenue aggregates, no product catalogue,
- * no discount-code listing and no credential material — the staff board
- * test asserts those substrings never appear in this payload.
+ * and no credential material.
  */
 export function ticketOrder(
   order: OrderRow,
@@ -289,7 +275,8 @@ export function ticketOrder(
     updatedAt: order.updated_at,
     expectedAt: overdue?.expectedAt ?? order.expected_at ?? null,
     overdue: Boolean(overdue?.overdue),
-    ageMinutes: overdue?.ageMinutes ?? Math.max(0, Math.round((Date.now() - order.created_at) / 60_000)),
+    ageMinutes:
+      overdue?.ageMinutes ?? Math.max(0, Math.round((Date.now() - order.created_at) / 60_000)),
     minutesOverdue: overdue?.minutesOverdue ?? 0,
     paid: Boolean(order.receipt),
     receipt: order.receipt,
@@ -310,8 +297,6 @@ export function ticketOrder(
     customer: {
       name: order.customer_name,
       phone: order.customer_phone,
-      county: order.county,
-      constituency: order.constituency,
       area: order.area,
       street: order.street,
       landmark: order.landmark,
@@ -330,24 +315,13 @@ export function ticketOrder(
   };
 }
 
-/**
- * The kitchen workflow is gone: every signed-in staff member may move an
- * order through every non-payment stage. The payment gate (→ 3 only via
- * markPaid, → 4 only when paid) is enforced in advanceOrder/setOrderStatus,
- * never by role. Kept as a function so legacy call sites stay valid.
- */
-export function roleAllowsTransition(_role: Role | string | undefined, _to: number): boolean {
-  return true;
-}
-
-/** Which transition, if any, this caller may perform on this order. */
-export function nextAction(order: OrderRow, role?: Role | string): number | null {
+/** Which one-step transition, if any, this caller may perform on this order. */
+export function nextAction(order: OrderRow, _role?: Role | string): number | null {
   if (order.cancelled_at) return null;
   if (order.status >= 5) return null;
   const to = order.status + 1;
   if (to === 3) return null; // payment is never a staff button
   if (to === 4 && !(order.status === 3 && order.receipt)) return null;
-  if (!roleAllowsTransition(role, to)) return null;
   return to;
 }
 
@@ -361,23 +335,11 @@ export interface CreateOrderInput {
     name: string;
     phone: string;
     county?: string;
-    constituency?: string;
     area: string;
     street: string;
     landmark: string;
     riderNote?: string;
   };
-  coupon?: string;
-  /** Marketing attribution captured on the visitor's first page view. */
-  source?: Campaign;
-}
-
-/** Raw, untrusted attribution as it arrives from the browser. */
-export interface Campaign {
-  utmSource?: unknown;
-  utmMedium?: unknown;
-  utmCampaign?: unknown;
-  referrer?: unknown;
 }
 
 export interface CreateOrderResult {
@@ -389,8 +351,6 @@ export interface CreateOrderResult {
   fee: number;
   status: number;
   reused?: boolean;
-  /** True when the coupon ran out between checkout and submit and was dropped. */
-  couponDropped?: boolean;
 }
 
 export async function createOrder(
@@ -402,7 +362,6 @@ export async function createOrder(
     area: { name: string; fee: number } | null;
     settings?: Record<string, string>;
   },
-  coupon: { code: string; pct: number; discount: number } | null,
   ip: string,
   requestKey: string | null = null,
 ): Promise<CreateOrderResult> {
@@ -420,8 +379,8 @@ export async function createOrder(
   }
 
   const fee = priced.area.fee;
-  const discount = coupon?.discount ?? 0;
-  const total = priced.subtotal - discount + fee;
+  const discount = 0;
+  const total = priced.subtotal + fee;
   const now = Date.now();
 
   const overdueSettings = await getOverdueSettings(env);
@@ -438,39 +397,30 @@ export async function createOrder(
   const seq = seqRow.value;
   const id = `PB-${seq}`;
   const trackingToken = randomToken(24);
-  const src = input.source ?? {};
   const expectedAt = now + expectedMinutes * 60_000;
 
   const statements = [
     env.DB.prepare(
       `INSERT INTO orders (id, seq, status, customer_name, customer_phone, county, constituency, area, street, landmark,
                            rider_note, subtotal, discount, fee, total, coupon_code, tracking_token, request_key,
-                           created_at, updated_at, utm_source, utm_medium, utm_campaign, referrer, expected_at)
-       VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                           created_at, updated_at, expected_at)
+       VALUES (?, ?, 0, ?, ?, 'Nairobi', '', ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?, ?, ?, ?)`,
     ).bind(
       id,
       seq,
       String(c.name).slice(0, 80),
       String(c.phone),
-      c.county || 'Nairobi',
-      String(c.constituency ?? '').slice(0, 60),
       priced.area.name,
       String(c.street).slice(0, 120),
       String(c.landmark).slice(0, 120),
       String(c.riderNote ?? '').slice(0, 200),
       priced.subtotal,
-      discount,
       fee,
       total,
-      coupon?.code ?? null,
       trackingToken,
       requestKey,
       now,
       now,
-      normaliseUtm(src.utmSource),
-      normaliseUtm(src.utmMedium),
-      normaliseUtm(src.utmCampaign),
-      normaliseUtm(src.referrer),
       expectedAt,
     ),
     ...priced.items.map((i) =>
@@ -483,15 +433,7 @@ export async function createOrder(
     ).bind(now, 'customer', 'order.placed', id, `${priced.items.length} line(s), ${total} KSh`, ip),
   ];
 
-  try {
-    await env.DB.batch(statements);
-  } catch (error) {
-    if (coupon && String(error).toLowerCase().includes('coupon exhausted')) {
-      const retry = await createOrder(env, input, priced, null, ip, requestKey);
-      return { ...retry, couponDropped: true };
-    }
-    throw error;
-  }
+  await env.DB.batch(statements);
   return { id, trackingToken, total, subtotal: priced.subtotal, discount, fee, status: 0 };
 }
 
@@ -530,10 +472,6 @@ export async function advanceOrder(
   if (to !== order.status + 1) {
     throw conflict('That ticket has already moved. Refresh the board.');
   }
-
-  // No role gate: every staff member may advance every non-payment stage.
-  // The payment gate below (→ 3 forbidden, → 4 requires a locked receipt)
-  // is the only hard rule, and it applies to owner and staff alike.
 
   const now = Date.now();
   const sets = ['status = ?', 'updated_at = ?'];
@@ -592,14 +530,9 @@ export async function advanceOrder(
 }
 
 /**
- * Flexible manual status setting for the redesigned staff/owner dashboards.
- * Unlike advanceOrder (strict one-step), this lets staff pick any status
- * from the dashboard dropdown — forwards or backwards to correct a mistake —
- * while keeping the two money rules absolute:
+ * Flexible manual status setting for the staff/owner dashboards.
  *   • → 3 (Payment confirmed) is NEVER set here; only markPaid() does that.
- *   • → 4 (Out for delivery) requires status 3 + a locked receipt.
- * Cancellation is handled by cancelOrder() and is only allowed while unpaid;
- * paid orders must go through the owner refund flow instead.
+ *   • → 4 / 5 requires a locked receipt.
  */
 export async function setOrderStatus(
   env: Env,
@@ -612,7 +545,13 @@ export async function setOrderStatus(
   if (parsed === null) throw badRequest('Unknown status. Choose a valid order status.');
 
   if (parsed === 'cancelled') {
-    const order = await cancelOrder(env, id, opts.reason ?? 'Cancelled from dashboard', actor, opts.ip ?? '');
+    const order = await cancelOrder(
+      env,
+      id,
+      opts.reason ?? 'Cancelled from dashboard',
+      actor,
+      opts.ip ?? '',
+    );
     return { order, from: order.status, to: order.status };
   }
 
@@ -622,7 +561,6 @@ export async function setOrderStatus(
   const { order } = found;
 
   if (order.cancelled_at) throw conflict('This order was cancelled and cannot move.');
-  if (to === order.status) return { order, from: order.status, to };
   if (to === 3) {
     throw forbidden(
       'Payment is confirmed by M-Pesa or the owner recording a receipt — never from the status menu.',
@@ -639,6 +577,7 @@ export async function setOrderStatus(
     );
   }
   if (order.status >= 5) throw conflict('That order is already completed.');
+  if (to === order.status) return { order, from: order.status, to };
 
   const now = Date.now();
   const sets = ['status = ?', 'updated_at = ?'];
@@ -696,7 +635,7 @@ export async function setOrderStatus(
   return { order: after ?? order, from: order.status, to };
 }
 
-export type PaymentSource = 'paystack_webhook' | 'paystack_verify' | 'offline' | 'demo';
+export type PaymentSource = 'paystack_webhook' | 'paystack_verify' | 'offline';
 
 export const RECEIPT_MIN = 6;
 export const RECEIPT_MAX = 40;
@@ -819,8 +758,8 @@ export async function recordPrompt(env: Env, id: string, actor: Actor, ip = ''):
 
 /**
  * Customer submits their M-Pesa confirmation code when manual Till/Paybill
- * fallback is enabled (`offline === '1'`). Never marks `status = 3`; surfaces
- * `claimed_receipt` on the kitchen/owner screens for SMS verification.
+ * payment is enabled. Never marks `status = 3`; surfaces `claimed_receipt` on
+ * the staff/owner screens for SMS verification.
  */
 export async function claimCustomerReceipt(
   env: Env,
@@ -842,13 +781,14 @@ export async function claimCustomerReceipt(
   }
 
   const { results: manualRows } = await env.DB.prepare(
-    "SELECT key, value FROM settings WHERE key IN ('offline', 'mpesa_till', 'mpesa_paybill')",
+    "SELECT key, value FROM settings WHERE key IN ('offline', 'mpesa_till', 'mpesa_paybill', 'mpesa_pochi')",
   ).all<{ key: string; value: string }>();
   const cfg = Object.fromEntries((manualRows ?? []).map((r) => [r.key, r.value]));
   const manualOpen =
     cfg.offline === '1' ||
     Boolean((cfg.mpesa_till ?? '').trim()) ||
     Boolean((cfg.mpesa_paybill ?? '').trim()) ||
+    Boolean((cfg.mpesa_pochi ?? '').trim()) ||
     !(env.PAYSTACK_SECRET_KEY ?? '').trim();
   if (!manualOpen) {
     throw forbidden('Manual M-Pesa code submission is not enabled.');
@@ -896,10 +836,7 @@ export async function claimCustomerReceipt(
   return (await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first<OrderRow>())!;
 }
 
-/**
- * Cancel an unpaid order (`status < 3`). Restores any reserved coupon use so
- * limited-run codes are not leaked by abandoned orders.
- */
+/** Cancel an unpaid order (`status < 3`). */
 export async function cancelOrder(
   env: Env,
   id: string,
@@ -918,29 +855,19 @@ export async function cancelOrder(
 
   const cleanReason = String(reason ?? '').trim().slice(0, 240) || 'Cancelled by owner';
   const now = Date.now();
-  const stmts = [
-    env.DB.prepare(
-      'UPDATE orders SET cancelled_at = ?, cancel_reason = ?, updated_at = ? WHERE id = ? AND status < 3 AND cancelled_at IS NULL',
-    ).bind(now, cleanReason, now, id),
-  ];
-  if (order.coupon_code) {
-    stmts.push(
-      env.DB.prepare(
-        'UPDATE coupons SET uses = CASE WHEN uses > 0 THEN uses - 1 ELSE 0 END WHERE code = ? COLLATE NOCASE',
-      ).bind(order.coupon_code),
-    );
-  }
-  const batchRes = await env.DB.batch(stmts);
-  if ((batchRes[0]?.meta?.changes ?? 0) === 0) {
+  const res = await env.DB.prepare(
+    'UPDATE orders SET cancelled_at = ?, cancel_reason = ?, updated_at = ? WHERE id = ? AND status < 3 AND cancelled_at IS NULL',
+  )
+    .bind(now, cleanReason, now, id)
+    .run();
+  if ((res.meta?.changes ?? 0) === 0) {
     throw conflict('Order state changed — refresh first.');
   }
   await audit(env, actor, 'order.cancelled', id, cleanReason, ip);
   return (await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first<OrderRow>())!;
 }
 
-/**
- * Record a full or partial refund on a paid order (`status >= 3`).
- */
+/** Record a full or partial refund on a paid order (`status >= 3`). */
 export async function recordOrderRefund(
   env: Env,
   id: string,
@@ -988,17 +915,4 @@ export async function recordOrderRefund(
     input.ip ?? '',
   );
   return (await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first<OrderRow>())!;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Marketing attribution                                                     */
-/* ------------------------------------------------------------------------- */
-
-export function normaliseUtm(value: unknown): string | null {
-  const raw = String(value ?? '')
-    .trim()
-    .toLowerCase();
-  if (!raw) return null;
-  const clean = raw.replace(/[^a-z0-9._\-/]/g, '').slice(0, 60);
-  return clean || null;
 }

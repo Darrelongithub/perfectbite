@@ -1,9 +1,9 @@
 /**
- * Catalogue, delivery zones, coupons and settings — the reads the storefront
- * and the owner screens share. Everything money-related is recomputed here from
- * D1; the browser's numbers are never trusted.
+ * Catalogue, delivery areas, and settings — the reads the storefront and the
+ * owner screens share. Everything money-related is recomputed here from D1;
+ * the browser's numbers are never trusted.
  */
-import type { AreaRow, CouponRow, Env, ProductRow, PublicProduct } from './types';
+import type { AreaRow, Env, ProductRow, PublicProduct } from './types';
 import { badRequest } from './http';
 
 export interface SettingsMap {
@@ -34,6 +34,20 @@ export async function setSetting(
     .run();
 }
 
+/**
+ * The number the customer is told to call while waiting for the M-Pesa
+ * confirmation SMS: the dedicated help line the owner set in /admin/mpesa,
+ * otherwise the storefront phone, otherwise WhatsApp. Empty when nothing
+ * is configured (callers then hide the line).
+ */
+export function resolveHelpPhone(settings: Record<string, string>): string {
+  return (
+    (settings.help_phone ?? '').trim() ||
+    (settings.phone ?? '').trim() ||
+    (settings.whatsapp ?? '').trim()
+  );
+}
+
 export async function listProducts(env: Env): Promise<ProductRow[]> {
   const { results } = await env.DB.prepare(
     'SELECT * FROM products ORDER BY position, name',
@@ -41,19 +55,7 @@ export async function listProducts(env: Env): Promise<ProductRow[]> {
   return results ?? [];
 }
 
-/** Meat availability keyed by name: { Pork: true, Beef: false, … } */
-export async function meatAvailability(env: Env): Promise<Record<string, boolean>> {
-  const { results } = await env.DB.prepare('SELECT name, live FROM meats ORDER BY position').all<{
-    name: string;
-    live: number;
-  }>();
-  const out: Record<string, boolean> = {};
-  for (const r of results ?? []) out[r.name] = r.live === 1;
-  return out;
-}
-
-export function toPublicProduct(p: ProductRow, meats: Record<string, boolean>): PublicProduct {
-  const meatLive = meats[p.meat] === true;
+export function toPublicProduct(p: ProductRow): PublicProduct {
   return {
     id: p.id,
     name: p.name,
@@ -63,7 +65,7 @@ export function toPublicProduct(p: ProductRow, meats: Record<string, boolean>): 
     description: p.description,
     img: p.img,
     tone: p.tone,
-    available: p.stock === 1 && meatLive,
+    available: p.stock === 1,
     soldOut: p.stock !== 1,
   };
 }
@@ -77,7 +79,7 @@ export async function listAreas(env: Env, includeInactive = false): Promise<Area
 }
 
 /* ------------------------------------------------------------------------- */
-/* Phone + id normalisation (shared by order lookup, login and leads)         */
+/* Phone + id normalisation                                                  */
 /* ------------------------------------------------------------------------- */
 
 /** Accepts +2547…, 2547…, 07…, 01…, 7… and returns 07XXXXXXXX / 01XXXXXXXX. */
@@ -126,8 +128,8 @@ export interface PricedCart {
 
 /**
  * Re-prices a cart strictly from D1. Throws a 400 with a field message if a line
- * is unknown, sold out, or its meat category is not live — so a stale browser
- * can never buy something the owner has switched off.
+ * is unknown or sold out — so a stale browser can never buy something the owner
+ * has marked sold out.
  */
 export async function priceCart(
   env: Env,
@@ -154,7 +156,6 @@ export async function priceCart(
 
   const { results: products } = await env.DB.prepare('SELECT * FROM products').all<ProductRow>();
   const byId = new Map((products ?? []).map((p) => [p.id, p]));
-  const meats = await meatAvailability(env);
 
   const items: PricedLine[] = [];
   let subtotal = 0;
@@ -168,11 +169,6 @@ export async function priceCart(
     if (p.stock !== 1) {
       throw badRequest('Sold out.', { bag: `${p.name} is sold out today. Remove it to order.` });
     }
-    if (meats[p.meat] !== true) {
-      throw badRequest('Not available yet.', {
-        bag: `${p.meat} is not on sale yet. Remove ${p.name}.`,
-      });
-    }
     const note = String(line.note ?? '').slice(0, 120);
     items.push({ product_id: p.id, name: p.name, price: p.price, qty: line.qty, note });
     subtotal += p.price * line.qty;
@@ -184,74 +180,4 @@ export async function priceCart(
     ) ?? null;
 
   return { items, subtotal, settings: await getSettings(env), area };
-}
-
-export interface CouponResult {
-  code: string;
-  kind: 'pct' | 'fixed';
-  pct: number;
-  amount: number;
-  minSpend: number;
-  expiresAt: number | null;
-  discount: number;
-}
-
-/**
- * Resolves a coupon code without revealing any others. Supports percentage and
- * fixed-KSh discounts, minimum spend thresholds, usage limits, and expiry dates.
- */
-export async function resolveCoupon(
-  env: Env,
-  rawCode: unknown,
-  subtotal: number,
-): Promise<{ coupon: CouponResult | null; reason?: string }> {
-  const code = String(rawCode ?? '')
-    .trim()
-    .toUpperCase();
-  if (!code) return { coupon: null };
-  if (!/^[A-Z0-9_-]{2,24}$/.test(code)) {
-    return { coupon: null, reason: 'That code wasn’t recognised.' };
-  }
-
-  const row = await env.DB.prepare(
-    `SELECT id, code, kind, pct, amount, min_spend, expires_at, active, max_uses, uses, created_at
-       FROM coupons WHERE code = ? COLLATE NOCASE`,
-  )
-    .bind(code)
-    .first<CouponRow>();
-
-  if (!row || !row.active) {
-    return { coupon: null, reason: 'That code is not active.' };
-  }
-  if (row.expires_at !== null && row.expires_at <= Date.now()) {
-    return { coupon: null, reason: 'That code has expired.' };
-  }
-  if (row.max_uses !== null && row.uses >= row.max_uses) {
-    return { coupon: null, reason: 'That code has reached its limit.' };
-  }
-  const minSpend = row.min_spend ?? 0;
-  if (minSpend > 0 && subtotal < minSpend) {
-    return {
-      coupon: null,
-      reason: `Spend at least KSh ${minSpend.toLocaleString('en-KE')} before delivery to use ${row.code}.`,
-    };
-  }
-
-  const maxDiscount = Math.floor(Math.max(0, subtotal) * 0.9);
-  const kind: 'pct' | 'fixed' = row.kind === 'fixed' ? 'fixed' : 'pct';
-  const rawDiscount =
-    kind === 'fixed' ? Math.max(0, row.amount) : Math.floor((Math.max(0, subtotal) * row.pct) / 100);
-  const discount = Math.min(rawDiscount, maxDiscount);
-
-  return {
-    coupon: {
-      code: row.code.toUpperCase(),
-      kind,
-      pct: row.pct,
-      amount: row.amount ?? 0,
-      minSpend,
-      expiresAt: row.expires_at ?? null,
-      discount,
-    },
-  };
 }

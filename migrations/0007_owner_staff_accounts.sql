@@ -6,11 +6,10 @@
 --     regular staff. Legacy kitchen roles (Kitchen/Packing/Dispatch) are
 --     kept as valid `role` values for existing rows, but new accounts use
 --     'Staff' / 'Admin' and the kitchen workflow restrictions are gone.
---   * Default administrator seeded here: username `admin`, password/PIN
---     `0000` (salted SHA-256, salt a1b2c3d4e5f60708). The runtime also
---     calls ensureDefaultAdmin() on login so the account works even if
---     this seed was skipped. Change it from Staff & Accounts immediately
---     after first sign-in.
+--   * No default administrator credentials are seeded by production
+--     migrations: production owners must be provisioned explicitly, and
+--     databases migrated under earlier revisions are remediated by
+--     `0008_remove_default_admin.sql`.
 --   * `orders.expected_at`: per-order expected completion time, set at
 --     checkout from the `expected_minutes` setting (default 90). Orders
 --     without it fall back to created_at + expected_minutes. Overdue is
@@ -67,14 +66,6 @@ CREATE INDEX IF NOT EXISTS idx_staff_account_role ON staff(account_role, active)
 -- Give every pre-existing login a username derived from its id so the
 -- unified username sign-in works for them too (id `s1` → username `s1`).
 UPDATE staff SET username = id WHERE username IS NULL OR trim(username) = '';
-
--- Default administrator: admin / 0000 (salted SHA-256 of "a1b2c3d4e5f60708:0000").
-INSERT OR IGNORE INTO staff
-  (id, name, role, username, account_role, pin_hash, pin_salt, active, revoked, created_at, session_epoch)
-VALUES
-  ('admin', 'Administrator', 'Admin', 'admin', 'admin',
-   'fb10b24cb214094ca9a0565acfa2c285b8fe22b37969d332119b2f85824ef793',
-   'a1b2c3d4e5f60708', 1, 0, 1730000000000, 1);
 
 -- Per-order expected completion time (set at checkout; NULL = derive it).
 ALTER TABLE orders ADD COLUMN expected_at INTEGER;

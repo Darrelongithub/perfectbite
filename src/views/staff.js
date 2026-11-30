@@ -1,9 +1,9 @@
 /**
- * Owner / Staff sign-in and dashboards (redesign).
+ * Owner / Staff sign-in and dashboards.
  *
  * One login form for both roles: the backend decides from the account whether
  * the visitor gets the owner console (admin API) or the staff order desk
- * (staff API). Nothing here is decorative — every panel reads real D1 data.
+ * (staff API). Every panel reads real D1 data.
  */
 import { state, ksh, clock, plural, since } from '../store.js';
 import { esc, btn, field, val, toast, icon } from '../ui.js';
@@ -17,7 +17,7 @@ export function loginView(error = '', hint = '') {
       <aside class="auth-brand">
         <p class="auth-logo">Perfect Bite <span>254</span></p>
         <h1>Owner &amp; staff<br>sign in</h1>
-        <p>One door for the whole shop. Owners manage the menu, staff and M-Pesa.
+        <p>One door for the whole shop. Owners manage the menu, pricing, staff and M-Pesa.
            Staff see incoming orders, open every detail and move them along.</p>
         <ul>
           <li>Real orders from the website</li>
@@ -34,7 +34,7 @@ export function loginView(error = '', hint = '') {
         })}
         ${field('auth-password', 'Password or PIN', {
           type: 'password',
-          attrs: 'autocomplete="current-password" maxlength="32"',
+          attrs: 'autocomplete="current-password" maxlength="64"',
         })}
         <button class="btn go wide">Sign in</button>
         <p class="muted small">${
@@ -81,18 +81,6 @@ const overdueBadge = (o) =>
     ? `<span class="badge bad" title="Expected by ${clock(o.expectedAt)}">Overdue ${o.minutesOverdue}m</span>`
     : '';
 
-const fmtDateTime = (t) =>
-  t
-    ? new Date(t).toLocaleString('en-KE', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      })
-    : '';
-
 const customerBlock = (o) => `<div class="order-who">
     <b>${esc(o.customer.name)}</b>
     <a href="tel:${esc(o.customer.phone)}" class="num">${esc(o.customer.phone)}</a>
@@ -112,6 +100,7 @@ export function orderCard(o) {
       <b class="num">${esc(o.id)}</b>
       <span class="row" style="gap:6px;flex-wrap:wrap">${overdueBadge(o)}${statusBadge(o)}</span>
     </header>
+    ${o.claimedReceipt && !o.paid ? `<p class="small" style="color:var(--accent);margin:4px 0 0"><b>M-Pesa code claimed: ${esc(o.claimedReceipt)}</b> — verify before dispatch</p>` : ''}
     ${customerBlock(o)}
     <p class="order-items">${items || '<span class="muted">No items</span>'}${more}</p>
     <footer>
@@ -251,7 +240,11 @@ export function staffDashboardView(board) {
       <p class="muted small" style="margin-top:24px">
         ${plural(counts.all ?? all.length, 'order')} in the last window ·
         Expected turnaround ${board.settings?.expectedMinutes ?? 90} min ·
-        ${board.offlinePayments ? 'Offline M-Pesa receipts are ON' : 'Payment is confirmed by M-Pesa only'}
+        ${
+          board.manualMpesaConfigured
+            ? 'Lipa na M-Pesa receipts are ON (Pochi/Till/Paybill)'
+            : 'Payment is confirmed by M-Pesa only'
+        }
       </p>
     </main>
   </div>`;
@@ -286,34 +279,27 @@ function staffSide(who, counts) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Full order detail (staff + owner)                                          */
+/* Full order detail (staff)                                                  */
 /* -------------------------------------------------------------------------- */
 export function staffOrderDialog(detail) {
   const o = detail.order;
   const events = detail.events ?? [];
   const locked = Boolean(o.cancelled) || o.status === 5;
-  /*
-   * Only offer transitions the server will actually accept. Status 3 is set by
-   * a verified M-Pesa payment or the owner recording a receipt, never from this
-   * menu; 4 and 5 need that paid receipt first; cancellation is only possible
-   * while an order is unpaid.
-   */
   const options = [
     ['0', 'Pending'],
     ['1', 'Accepted / Preparing'],
     ['2', 'Ready — awaiting payment'],
-    ...(o.paid ? [['4', 'Out for delivery'], ['5', 'Completed']] : []),
-    ...(!o.paid ? [['cancelled', 'Cancelled (unpaid only)']] : []),
+    ['3', 'Payment confirmed (M-Pesa / owner only)'],
+    ['4', 'Out for delivery'],
+    ['5', 'Completed'],
+    ['cancelled', 'Cancelled'],
   ];
-  if (!options.some(([value]) => Number(value) === o.status)) {
-    options.splice(2, 0, [String(o.status), `Current: ${o.statusLabel ?? o.status}`]);
-  }
 
   return `<div class="order-detail">
     <header class="order-detail-head">
       <div>
         <h2>Order ${esc(o.id)}</h2>
-        <p class="muted small">Placed ${fmtDateTime(o.createdAt)} · ${since(o.createdAt)}${
+        <p class="muted small">Placed ${clock(o.createdAt)} · ${since(o.createdAt)}${
           o.expectedAt ? ` · expected by ${clock(o.expectedAt)}` : ''
         }</p>
       </div>
@@ -331,8 +317,6 @@ export function staffOrderDialog(detail) {
         <p><a href="tel:${esc(o.customer.phone)}" class="num">${esc(o.customer.phone)}</a></p>
         <h3>Delivery</h3>
         <p>${esc(o.customer.street)}<br>${esc(o.customer.area)}${
-          o.customer.constituency ? `, ${esc(o.customer.constituency)}` : ''
-        }<br>${esc(o.customer.county ?? 'Nairobi')}${
           o.customer.landmark ? `<br><span class="muted small">Landmark: ${esc(o.customer.landmark)}</span>` : ''
         }</p>
         <h3>Instructions</h3>
@@ -358,13 +342,17 @@ export function staffOrderDialog(detail) {
         </table>
         <dl class="totals">
           <div><dt>Subtotal</dt><dd>${ksh(o.subtotal)}</dd></div>
-          ${o.discount ? `<div><dt>Discount</dt><dd>−${ksh(o.discount)}</dd></div>` : ''}
           <div><dt>Delivery</dt><dd>${ksh(o.fee)}</dd></div>
           <div class="grand"><dt>Total</dt><dd>${ksh(o.total)}</dd></div>
         </dl>
         <p class="small ${o.paid ? '' : 'err'}">
           ${o.paid ? `Paid · receipt ${esc(o.receipt)}${o.paymentMethod ? ` (${esc(o.paymentMethod)})` : ''}` : 'Not paid yet'}
         </p>
+        ${
+          !o.paid && o.claimedReceipt
+            ? `<p class="small" style="color:var(--accent)"><b>Customer submitted M-Pesa code: ${esc(o.claimedReceipt)}</b><br>The owner must match this code against the M-Pesa message, or record the receipt from M-Pesa, before payment can be confirmed.</p>`
+            : ''
+        }
         ${o.rider ? `<p class="small">Rider: <b>${esc(o.rider.name)}</b> · <span class="num">${esc(o.rider.phone)}</span></p>` : ''}
       </section>
     </div>
@@ -372,7 +360,9 @@ export function staffOrderDialog(detail) {
     ${
       locked
         ? `<p class="muted small">${
-            o.cancelled ? `Cancelled: ${esc(o.cancelReason || 'no reason recorded')}` : 'Completed — no further status changes.'
+            o.cancelled
+              ? `Cancelled: ${esc(o.cancelReason || 'no reason recorded')}`
+              : 'Completed — no further status changes.'
           }</p>`
         : `<form class="panel stack status-form" data-form="staffstatus" data-id="${esc(o.id)}" novalidate>
             <h3>Update status</h3>
@@ -396,11 +386,7 @@ export function staffOrderDialog(detail) {
             </div>
             <div class="row">
               <button class="btn go sm">Save status</button>
-              <span class="muted small">${
-                o.paid
-                  ? 'Paid — you can dispatch or complete this order.'
-                  : 'Not paid yet. Payment is confirmed by M-Pesa or the owner recording a receipt; until then dispatch and completion stay locked.'
-              }</span>
+              <span class="muted small">Payment is only confirmed by M-Pesa or the owner recording a receipt.</span>
             </div>
           </form>`
     }
@@ -431,8 +417,6 @@ export const OWNER_NAV = [
     items: [
       ['today', 'Overview', 'grid'],
       ['orders', 'Orders', 'bag'],
-      ['reviews', 'Reviews', 'star'],
-      ['leads', 'Leads', 'inbox'],
     ],
   },
   {
@@ -463,13 +447,9 @@ const NAV_ICONS = {
   bag: '<path d="M5 8h14l-1 12H6L5 8z"/><path d="M9 9V7a3 3 0 0 1 6 0v2"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h10"/>',
   tag: '<path d="M4 12.5V5h7.5L20 13.5 13.5 20z"/><circle cx="8" cy="8.5" r="1.4"/>',
-  truck: '<path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z"/><circle cx="7" cy="18" r="1.6"/><circle cx="17.5" cy="18" r="1.6"/>',
-  users: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><path d="M16 6.5a3 3 0 0 1 0 5.6M17 19a5 5 0 0 0-1.6-3.7"/>',
+  users:
+    '<circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><path d="M16 6.5a3 3 0 0 1 0 5.6M17 19a5 5 0 0 0-1.6-3.7"/>',
   wallet: '<path d="M3 7h16v11H3z"/><path d="M3 10h18"/><circle cx="16.5" cy="14" r="1.2"/>',
-  spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
-  star: '<path d="M12 3.6l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.8l5.9-.9z"/>',
-  chart: '<path d="M4 20V9M10 20V4M16 20v-7M22 20H2"/>',
-  inbox: '<path d="M4 4h16v16H4z"/><path d="M4 13h5l1.5 2h3L15 13h5"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.5l3.5 2"/>',
   cog: '<circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/>',
 };
@@ -520,7 +500,7 @@ export function ownerShell(tab, body, today = {}) {
       <header class="dash-top">
         <div>
           <h1>${esc(title)}</h1>
-          <p class="muted small">${state.boot?.demoMode ? 'Pitch preview — live demo database.' : 'Live shop operations.'}</p>
+          <p class="muted small">Live shop operations.</p>
         </div>
         <div class="row dash-actions">
           ${btn('owner-refresh', 'Refresh', 'line sm')}
@@ -561,7 +541,6 @@ let pollTimer = null;
 let resumeHandler = null;
 let boardSince = 0;
 let boardFailures = 0;
-let pollGeneration = 0;
 
 let latestBoard = null;
 export const rememberBoard = (board) => {
@@ -570,7 +549,6 @@ export const rememberBoard = (board) => {
 export const currentBoard = () => latestBoard;
 
 export function stopStaffPolling() {
-  pollGeneration += 1;
   if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
   if (resumeHandler) {
@@ -581,11 +559,9 @@ export function stopStaffPolling() {
 
 export function startStaffPolling(fetchBoard, onBoard, onError) {
   stopStaffPolling();
-  const generation = pollGeneration;
   boardFailures = 0;
 
   const tick = async () => {
-    if (generation !== pollGeneration) return;
     if (document.hidden) {
       pollTimer = setTimeout(tick, POLL_MS);
       return;
@@ -593,12 +569,10 @@ export function startStaffPolling(fetchBoard, onBoard, onError) {
     let delay = POLL_MS;
     try {
       const board = await fetchBoard(boardSince);
-      if (generation !== pollGeneration) return;
       if (board?.serverTime) boardSince = board.serverTime;
       boardFailures = 0;
       onBoard(board);
     } catch (err) {
-      if (generation !== pollGeneration) return;
       onError?.(err);
       if (err?.status === 401) {
         stopStaffPolling();
@@ -607,14 +581,13 @@ export function startStaffPolling(fetchBoard, onBoard, onError) {
       boardFailures += 1;
       delay = Math.min(POLL_MS * 2 ** boardFailures, POLL_MAX_MS);
     }
-    if (generation !== pollGeneration) return;
     pollTimer = setTimeout(tick, delay);
   };
 
   tick();
 
   resumeHandler = () => {
-    if (generation === pollGeneration && !document.hidden && pollTimer) {
+    if (!document.hidden && pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = setTimeout(tick, 150);
     }

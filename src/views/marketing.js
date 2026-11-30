@@ -1,31 +1,19 @@
 /**
- * The sales landing page (`/`) and the fast repeat-buyer menu (`/order`).
+ * Storefront landing page (`/`) and fast repeat-buyer menu (`/order`).
  *
- * Mirrors `functions/lib/render.ts` / `functions/lib/seo.ts` section for
- * section from `src/seo-copy.js` so server-rendered HTML and client hydration
- * stay in parity.
+ * Mirrors `functions/lib/seo.ts` from `src/seo-copy.js` so edge-rendered HTML
+ * and client hydration stay in parity.
  */
 import { COMPARISON, DEFAULT_FAQ } from '../seo-copy.js';
-import { paymentFromBoot, pricingTokens, resolveFaq, resolveLanding } from '../pricing.js';
+import { pricingTokens, resolveFaq } from '../pricing.js';
 import { state, bag, ksh } from '../store.js';
-import { esc, icon, btn, field, qtyBox, productImage } from '../ui.js';
-import { embedUrl, shareUrl } from '../track-analytics.js';
-import { chooser } from './home.js';
+import { esc, icon, btn, qtyBox, productImage } from '../ui.js';
 
-/** Live prices from /api/bootstrap, so the copy never advertises stale fees. */
-const copyTokens = () =>
-  pricingTokens(
-    state.boot?.products ?? [],
-    state.boot?.areas ?? [],
-    paymentFromBoot(state.boot)
-  );
+const copyTokens = () => pricingTokens(state.boot?.products ?? [], state.boot?.areas ?? []);
 const FAQ = () => resolveFaq(DEFAULT_FAQ, copyTokens());
-const paymentPromise = () => copyTokens().paymentPromise;
 
 const addButton = (p, label = 'Add to bag', cls = 'go', act = 'add') =>
-  p.available
-    ? btn(act, label, cls, p.id)
-    : btn(act, p.soldOut ? 'Sold out today' : 'Coming soon', cls, p.id, 'disabled');
+  p.available ? btn(act, label, cls, p.id) : btn(act, 'Sold out today', cls, p.id, 'disabled');
 
 const priceLine = (p) =>
   `<p class="price">${ksh(p.price)} <span class="muted">for 800&nbsp;g</span></p>`;
@@ -57,53 +45,13 @@ export function comparison() {
 </section>`;
 }
 
-export function reviewWall() {
-  const reviews = state.boot?.reviews ?? [];
-  if (!reviews.length) return '';
-  const { average, count } = state.boot?.reviewsSummary ?? { average: 0, count: 0 };
-  return `<section class="section waves" id="reviews" aria-labelledby="reviews-h">
-  <div class="wrap">
-    <div class="head">
-      <h2 id="reviews-h">What people said after the first pack</h2>
-      <p class="muted">${average} out of 5 from ${count} verified review${count === 1 ? '' : 's'}. Only customers who received an order can leave one.</p>
-    </div>
-    <ul class="review-wall">${reviews
-      .map(
-        (r) => `<li class="review">
-      <p class="stars" aria-label="${r.rating} out of 5 stars">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</p>
-      <blockquote><p>${esc(r.body)}</p></blockquote>
-      <p class="by">${esc(r.name)} <span class="muted">· verified purchase</span></p>
-    </li>`,
-      )
-      .join('')}</ul>
-  </div>
-</section>`;
-}
-
 const COOKING = [
-  ['grill', 'Grill', '6–8 min over medium coals, turning once. Best for choma.'],
-  ['pan', 'Pan-fry', '8 min in a dry pan on medium heat, turning every 2 minutes.'],
-  ['bake', 'Bake', '18 min at 200°C on a lined tray, turning once halfway.'],
+  ['Grill', '6–8 min over medium coals, turning once. Best for choma.'],
+  ['Pan-fry', '8 min in a dry pan on medium heat, turning every 2 minutes.'],
+  ['Bake', '18 min at 200°C on a lined tray, turning once halfway.'],
 ];
 
-function cookClip(url, name) {
-  if (!url) return '<span class="muted">Video coming soon</span>';
-  const src = embedUrl(url);
-  if (!src) {
-    return `<a class="link" href="${esc(url)}" target="_blank" rel="noopener">${icon('play')} Watch the ${esc(name.toLowerCase())} clip</a>`;
-  }
-  return `<details class="clip">
-      <summary>${icon('play')} Watch the ${esc(name.toLowerCase())} clip</summary>
-      <div class="clip-frame">
-        <iframe src="${esc(src)}" title="${esc(name)} clip" loading="lazy" allowfullscreen
-          allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-          referrerpolicy="strict-origin-when-cross-origin"></iframe>
-      </div>
-    </details>`;
-}
-
 export function cookingGuide() {
-  const videos = state.boot?.settings?.videos ?? {};
   return `<section class="section wrap" id="cooking" aria-labelledby="cooking-h">
   <div class="head">
     <h2 id="cooking-h">How to cook them: grill, pan-fry or bake</h2>
@@ -111,10 +59,9 @@ export function cookingGuide() {
   </div>
   <ol class="cook-steps">
   ${COOKING.map(
-    ([key, name, text]) => `<li>
+    ([name, text]) => `<li>
       <h3>${esc(name)}</h3>
       <p>${esc(text)}</p>
-      ${cookClip(videos[key], name)}
     </li>`,
   ).join('')}
   </ol>
@@ -123,14 +70,16 @@ export function cookingGuide() {
 }
 
 export const faqList = () =>
-  `<div class="faq">${FAQ().map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('')}</div>`;
+  `<div class="faq">${FAQ()
+    .map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`)
+    .join('')}</div>`;
 
 export function closingCta() {
   const riderAreas = (state.boot?.areas ?? []).filter((a) => a.kind === 'rider');
   const minFee = riderAreas.length ? Math.min(...riderAreas.map((a) => a.fee)) : 0;
   return `<section class="section wrap center" id="order-cta">
   <h2>Order your fresh pack</h2>
-  <p class="muted">We cook it today. ${esc(paymentPromise())}</p>
+  <p class="muted">We cook it today. You pay by M-Pesa when it is packed and ready.</p>
   <p><a class="btn go big" href="/order" data-cta="order">Order Fresh Pack</a></p>
   <p class="muted">${
     riderAreas.length
@@ -151,21 +100,21 @@ function howSection() {
     <ol>
       <li><h3>Our own spice mix</h3><p class="muted">Made by hand in Nairobi, no fillers.</p></li>
       <li><h3>Made fresh daily</h3><p class="muted">Order online. We cook and pack it fresh.</p></li>
-      <li><h3>Pay when ready</h3><p class="muted">No payment until your pack is packed.</p></li>
+      <li><h3>Pay when ready</h3><p class="muted">No payment until we send the M-Pesa prompt.</p></li>
       <li><h3>Delivered to your door</h3><p class="muted">Across Nairobi, straight from our kitchen. Follow it live.</p></li>
     </ol>
   </div>
 </section>`;
 }
 
-function hero(list, p, headline) {
-  return `<section class="hero hero-top on-dark" style="--tone:${esc(p.tone)}" aria-roledescription="carousel" aria-label="Flavours">
+function hero(list, p) {
+  return `<section class="hero hero-top on-dark" style="--tone:${esc(p.tone || '#5C1F1A')}" aria-roledescription="carousel" aria-label="Flavours">
   <div class="ghost" aria-hidden="true">${esc(p.short)}</div>
   <div class="wrap">
     <div class="hero-copy">
-      <p class="promise">Order now, we cook it fresh, and ${esc(paymentPromise())}</p>
-      <h1><span class="swap">${esc(headline.title)}</span>${headline.sub ? ` <em>${esc(headline.sub)}</em>` : ''}</h1>
-      <p class="hero-sub">${esc(headline.sub2 ?? 'Small-batch pork sausages made by hand in Nairobi. Classic, Chilli Honey and Cheese. Pay only when your pack is packed.')}</p>
+      <p class="promise">Order now, we cook it fresh, and you pay by M-Pesa when your pack is ready.</p>
+      <h1><span class="swap">Handcrafted 800g Gourmet Sausages in Nairobi</span> <em>— Real Meat, Zero Filler</em></h1>
+      <p class="hero-sub">Small-batch pork sausages made by hand in Nairobi. Classic, Chilli Honey and Cheese. Pay only when your pack is packed.</p>
       <div id="heroPack">${heroPackCta(p)}</div>
       <ul class="hero-facts">
         <li>800&nbsp;g heavy packs</li>
@@ -181,7 +130,6 @@ function hero(list, p, headline) {
           )
           .join('')}</div>
         <button class="icon" data-act="turn" data-arg="1" aria-label="Next flavour">${icon('right')}</button>
-        <button type="button" class="link" data-act="choose">Help me choose</button>
       </div>
     </div>
     <div class="wheel" id="wheel" tabindex="0" aria-label="Plate wheel. Swipe or use the arrow keys to change flavour.">
@@ -191,16 +139,13 @@ function hero(list, p, headline) {
     <div class="flavour-pills" role="group" aria-label="Pick a flavour">${list
       .map(
         (x, i) => `<button type="button" data-act="slide" data-arg="${i}" aria-pressed="${i === state.hero}">
-        <span class="dot" aria-hidden="true"></span>${esc(x.short)}${x.available ? '' : ' · soon'}
+        <span class="dot" aria-hidden="true"></span>${esc(x.short)}${x.available ? '' : ' · sold out'}
       </button>`,
       )
       .join('')}</div>
   </div>
 </section>`;
 }
-
-const SHARE_PITCH =
-  'Handmade 800g pork sausages, real meat and no filler, delivered across Nairobi the same day. You pay by M-Pesa only once your pack is packed — have a look:';
 
 const BEST_FOR = {
   chilli: 'Weekend choma, and anyone who likes heat',
@@ -220,109 +165,34 @@ function flavourShowcase(list) {
       <h3><a href="/product/${esc(p.id)}">${esc(p.name)}</a></h3>
       <p>${esc(p.description)}</p>
       ${priceLine(p)}
-      <p class="muted"><strong>Best for:</strong> ${esc(BEST_FOR[p.id] ?? 'Any time')}</p>
+      <p class="muted"><strong>Best for:</strong> ${esc(BEST_FOR[p.id] ?? 'Any occasion')}</p>
       <div class="row">${addButton(p)}<a class="btn line" href="/product/${esc(p.id)}">View pack</a></div>
     </div>
   </article>`,
     )
     .join('')}
-  <p class="center"><a class="link" href="#choose">Not sure? Let us choose for you in two taps</a></p>
 </section>`;
 }
 
-function deepSections(source) {
-  if (!source) return '';
-  const landing = resolveLanding(source, copyTokens());
-  return `<section class="section wrap" aria-labelledby="deep-h">
-  <p class="lede">${esc(landing.intro)}</p>
-  ${landing.sections
-    .map(
-      (sec, i) => `<article class="deep">
-    <h2 id="${i === 0 ? 'deep-h' : `deep-h-${i}`}">${esc(sec.h2)}</h2>
-    <p>${esc(sec.body)}</p>
-  </article>`,
-    )
-    .join('')}
-</section>`;
-}
-
-const campaignRibbon = () => {
-  const boot = state.boot;
-  if (!boot) return '';
-  const headline = boot.campaignHeadline || '';
-  const ribbon = boot.campaignRibbon || boot.campaignMeta?.ribbon || '';
-  if (boot.campaign === 'standard' && !ribbon) return '';
-  if (!headline && !ribbon) return '';
-  return `<div class="ribbon campaign" role="note">
-    ${headline ? `<strong>${esc(headline)}</strong>` : ''}
-    ${ribbon ? `<span>${esc(ribbon)}</span>` : ''}
-  </div>`;
-};
-
-const HOME_HEADLINE = {
-  title: 'Handcrafted 800g Gourmet Sausages in Nairobi',
-  sub: '— Real Meat, Zero Filler',
-  sub2: 'Small-batch pork sausages made by hand in Nairobi. Classic, Chilli Honey and Cheese. Pay only when your pack is packed.',
-};
-
-export function landingView(landing) {
+export function landingView() {
   const list = state.boot?.products ?? [];
   if (!list.length) {
     return `<div class="wrap page"><p>Our menu is being updated. Check back shortly.</p></div>`;
   }
   state.hero = ((state.hero % list.length) + list.length) % list.length;
   const p = list[state.hero];
-  const headline = landing?.h1
-    ? { title: landing.h1, sub: '', sub2: landing.description }
-    : HOME_HEADLINE;
-  const pitch = state.boot?.marketing?.shareText || SHARE_PITCH;
 
   return `
-${hero(list, p, headline)}
-${campaignRibbon()}
+${hero(list, p)}
 ${comparison()}
 ${flavourShowcase(list)}
-<section class="section wrap" id="choose" aria-labelledby="choose-h">${chooser()}</section>
-${deepSections(landing)}
 ${howSection()}
-${reviewWall()}
 ${cookingGuide()}
-<section class="wrap" id="meats" aria-labelledby="meat-h" style="padding-bottom:var(--space)">${upcomingMeats()}</section>
 <section class="section wrap" id="faq" aria-labelledby="faq-h">
   <div class="head"><h2 id="faq-h">Before you order</h2></div>
   ${faqList()}
 </section>
-${closingCta()}
-<section class="wrap" aria-labelledby="share-h" style="padding-bottom:var(--space)">
-  <h2 id="share-h">Know someone who hosts?</h2>
-  <p class="muted">Send them a pack. If they order, we will know it came from you.</p>
-  <p><a class="btn line" target="_blank" rel="noopener" href="${shareUrl('/', pitch)}">${icon('wa')} Share on WhatsApp</a></p>
-</section>`;
-}
-
-function upcomingMeats() {
-  const meats = state.meats ?? state.boot?.meats ?? {};
-  const order = state.boot?.meatOrder ?? Object.keys(meats);
-  return `<ul class="meat-list">${order
-    .map(
-      (m) =>
-        `<li class="${meats[m] ? '' : 'soon'}"><b>${esc(m)}</b><span class="chip ${meats[m] ? 'ok' : ''}">${
-          meats[m] ? 'Available now' : 'Coming soon'
-        }</span></li>`,
-    )
-    .join('')}</ul>
-  <form class="stack sticky" data-form="lead" novalidate>
-    <h2 id="meat-h">More meats are on the way</h2>
-    <p class="muted">Leave your phone number and we’ll message you when the next meat goes live.</p>
-    ${field('lead', 'Phone number for launch alerts', { type: 'tel', hint: '07XX XXX XXX', attrs: 'autocomplete="tel"' })}
-    ${field('lead-meat', 'Which meat?', {
-      options: order
-        .filter((m) => !meats[m])
-        .map((m) => [m, m])
-        .concat([['Any', 'Any of them']]),
-    })}
-    <button class="btn go">Notify me</button>
-  </form>`;
+${closingCta()}`;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -340,7 +210,6 @@ export function orderView() {
     <h1>Order your packs</h1>
     <p class="muted">Pick your flavours and quantities. Same-day delivery across Nairobi, or Pickup Mtaani.</p>
   </header>
-  ${campaignRibbon()}
   <div class="order-grid">${list
     .map((p) => {
       const q = state.orderQty[p.id] ?? 1;
@@ -355,13 +224,13 @@ export function orderView() {
              ${qtyBox('order-qty', p.id, q)}
              ${addButton(p, 'Add to bag', 'go', 'add')}
            </div>`
-        : `<button type="button" class="btn" disabled>${p.soldOut ? 'Sold out today' : 'Coming soon'}</button>`
+        : `<button type="button" class="btn" disabled>Sold out today</button>`
     }
   </article>`;
     })
     .join('')}</div>
   <div class="order-foot">
-    <p class="muted">Nothing is charged now. ${esc(paymentPromise())}</p>
+    <p class="muted">Nothing is charged now. We send the M-Pesa prompt when your pack is packed.</p>
     ${
       inBag
         ? `<a class="btn go big" href="/checkout">Checkout · ${inBag} item${inBag === 1 ? '' : 's'}</a>`

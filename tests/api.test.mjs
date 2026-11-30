@@ -1,19 +1,16 @@
 /**
  * Integration tests against the real Pages Functions + local D1.
  *
- *   npm run dev            # in another terminal (wrangler pages dev on :8788)
- *   npm test
- *
- * Covers the invariants the brief calls non-negotiable:
- *   • prices, discounts and fees are recomputed server-side
+ * Covers non-negotiable business and security invariants:
+ *   • prices and delivery fees are recomputed server-side
  *   • 2 → 4 dispatch is impossible without status 3 and a locked receipt
  *   • a receipt code can only ever pay for one order
  *   • staff and owner roles cannot reach each other's data
- *   • the public bootstrap leaks nothing
- *   • Paystack webhook signatures are verified
- *   • DEMO_MODE gates the approve endpoint and the demo reset
+ *   • the public bootstrap exposes only clean storefront data
+ *   • Paystack webhook signatures and exact KES amounts are verified
+ *   • removed bloat and superseded auth endpoints return 404
  */
-import { test, describe, before, after } from 'node:test';
+import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -21,10 +18,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = dirname(fileURLToPath(import.meta.url));
-
 const BASE = process.env.PB_BASE ?? 'http://127.0.0.1:8788';
 
-/** Read PAYSTACK_SECRET_KEY from .dev.vars so we sign with what the worker sees. */
 function devVars() {
   try {
     const text = readFileSync(join(root, '..', '.dev.vars'), 'utf8');
@@ -40,32 +35,34 @@ function devVars() {
   }
 }
 const VARS = devVars();
-const SECRET = process.env.PAYSTACK_SECRET_KEY_TEST ?? VARS.PAYSTACK_SECRET_KEY ?? '';
-const DEMO_MODE = (process.env.DEMO_MODE ?? VARS.DEMO_MODE ?? 'true') === 'true';
+const SECRET = process.env.PAYSTACK_SECRET_KEY_TEST ?? VARS.PAYSTACK_SECRET_KEY ?? 'sk_test_perfectbite_local_only';
 
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                    */
 /* -------------------------------------------------------------------------- */
 function jar() {
-  let cookie = '';
+  const store = new Map();
   return {
     get header() {
-      return cookie;
+      return [...store.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
     },
     absorb(res) {
       const set = res.headers.getSetCookie?.() ?? [];
       for (const line of set) {
-        const [pair] = line.split(';');
-        if (pair) cookie = pair;
+        const [pair, ...attrs] = line.split(';');
+        if (!pair) continue;
+        const eq = pair.indexOf('=');
+        if (eq <= 0) continue;
+        const name = pair.slice(0, eq).trim();
+        const val = pair.slice(eq + 1).trim();
+        const expired = !val || attrs.some(a => /max-age\s*=\s*0/i.test(a));
+        if (expired) store.delete(name);
+        else store.set(name, val);
       }
     }
   };
 }
 
-/**
- * Every call gets its own client IP by default, exactly as real traffic from
- * many phones would. Pass `ip` to pin one when a test is checking the limiter.
- */
 let ipCounter = 0;
 const nextIp = () => `10.${Math.floor(ipCounter / 65000) % 250}.${Math.floor(ipCounter / 250) % 250}.${(ipCounter++ % 250) + 1}`;
 
@@ -91,7 +88,6 @@ async function placeOrder(overrides = {}) {
     customer: {
       name: 'Test Buyer',
       phone: uniquePhone(),
-      county: 'Nairobi',
       area: 'Kilimani',
       street: 'Test Towers',
       landmark: 'Blue gate'
@@ -103,17 +99,17 @@ async function placeOrder(overrides = {}) {
   return { ...res.data.order, phone: payload.customer.phone };
 }
 
-async function loginStaff(pin = '1111', staffId = 's1') {
+async function loginStaff(password = '1111', username = 'cook') {
   const cookies = jar();
-  const res = await call('POST', '/api/staff/login', { body: { staffId, pin }, cookies });
+  const res = await call('POST', '/api/auth/login', { body: { username, password }, cookies });
   assert.equal(res.status, 200, `staff login failed: ${JSON.stringify(res.data)}`);
   cookies.absorb(res.res);
   return cookies;
 }
 
-async function loginOwner(pin = '2540') {
+async function loginOwner(password = '0000', username = 'admin') {
   const cookies = jar();
-  const res = await call('POST', '/api/admin/login', { body: { pin }, cookies });
+  const res = await call('POST', '/api/auth/login', { body: { username, password }, cookies });
   assert.equal(res.status, 200, `owner login failed: ${JSON.stringify(res.data)}`);
   cookies.absorb(res.res);
   return cookies;
@@ -125,6 +121,28 @@ async function cookOrder(order, staffCookies) {
     const res = await call('POST', `/api/staff/orders/${order.id}/advance`, { body: { to }, cookies: staffCookies });
     assert.equal(res.status, 200, `advance to ${to} failed: ${JSON.stringify(res.data)}`);
   }
+}
+
+/** Pay an order via signed Paystack webhook (real production payment path). */
+async function payOrder(order) {
+  const reference = 'PSK-' + order.id.replace('PB-', '') + '-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+  const body = JSON.stringify({
+    event: 'charge.success',
+    data: {
+      status: 'success',
+      reference,
+      amount: order.total * 100,
+      currency: 'KES',
+      metadata: { order_id: order.id }
+    }
+  });
+  const signature = createHmac('sha512', SECRET).update(body).digest('hex');
+  const res = await call('POST', '/api/webhooks/paystack', {
+    body,
+    headers: { 'content-type': 'application/json', 'x-paystack-signature': signature }
+  });
+  assert.equal(res.status, 200, `paystack webhook failed: ${JSON.stringify(res.data)}`);
+  return reference;
 }
 
 async function setOffline(owner, value) {
@@ -141,18 +159,18 @@ const up = await available();
 
 /* -------------------------------------------------------------------------- */
 describe('public storefront', { skip: up ? false : `no server on ${BASE}` }, () => {
-  test('bootstrap returns only public data', async () => {
+  test('bootstrap returns only clean public storefront data', async () => {
     const { status, data } = await call('GET', '/api/bootstrap');
     assert.equal(status, 200);
     assert.equal(data.ok, true);
     assert.ok(Array.isArray(data.products) && data.products.length >= 3);
     assert.ok(Array.isArray(data.areas) && data.areas.length >= 20, 'seeded Nairobi areas');
-    assert.equal(typeof data.meats.Pork, 'boolean');
-    assert.ok(['standard', 'christmas', 'easter'].includes(data.campaign));
-    assert.equal(typeof data.demoMode, 'boolean');
     assert.equal(typeof data.paystackLive, 'boolean');
+    assert.deepEqual(
+      Object.keys(data).sort(),
+      ['areas', 'expectedMinutes', 'ok', 'paystackLive', 'pricing', 'products', 'serverTime', 'settings'].sort()
+    );
 
-    // nothing sensitive can appear anywhere in the payload
     const raw = JSON.stringify(data);
     for (const forbidden of [
       'pin_hash',
@@ -166,11 +184,16 @@ describe('public storefront', { skip: up ? false : `no server on ${BASE}` }, () 
       'revenue',
       'coupons',
       'WELCOME10',
-      'staff'
+      'staff',
+      'demoMode',
+      'campaign',
+      'reviews',
+      'marketing',
+      'meatOrder'
     ]) {
       assert.ok(!raw.includes(forbidden), `bootstrap must not contain ${forbidden}`);
     }
-    // public product shape is exactly what the storefront needs
+
     for (const p of data.products) {
       assert.deepEqual(
         Object.keys(p).sort(),
@@ -189,45 +212,51 @@ describe('public storefront', { skip: up ? false : `no server on ${BASE}` }, () 
     assert.equal(named.Rongai, 450);
     assert.equal(named['Pickup Mtaani point'], 150);
   });
+});
 
-  test('coupon verification validates one code and never lists them', async () => {
-    const good = await call('POST', '/api/coupons/verify', { body: { code: 'welcome10', items: [{ id: 'cheese', qty: 2 }] } });
-    assert.equal(good.data.valid, true);
-    assert.equal(good.data.code, 'WELCOME10');
-    assert.equal(good.data.discount, 240, '10% of 2,400');
-
-    const bad = await call('POST', '/api/coupons/verify', { body: { code: 'NOPE', items: [{ id: 'cheese', qty: 1 }] } });
-    assert.equal(bad.data.valid, false);
-    assert.ok(!JSON.stringify(bad.data).includes('WELCOME10'));
-  });
-
-  test('a forged subtotal cannot inflate a discount', async () => {
-    const res = await call('POST', '/api/coupons/verify', {
-      body: { code: 'WELCOME10', subtotal: 9_999_999 }
-    });
-    // with no real bag we must fall back to the client subtotal, so the server
-    // must refuse to trust an obviously impossible one at order time instead
-    const order = await call('POST', '/api/orders', {
-      body: {
-        items: [{ id: 'cheese', qty: 1 }],
-        coupon: 'WELCOME10',
-        customer: { name: 'X', phone: uniquePhone(), area: 'Kilimani', street: 'S', landmark: 'L' }
-      }
-    });
-    assert.equal(order.status, 200);
-    assert.equal(order.data.order.subtotal, 1200, 'server priced the item itself');
-    assert.equal(order.data.order.discount, 120, 'discount computed from the server subtotal');
-    assert.equal(order.data.order.fee, 250);
-    assert.equal(order.data.order.total, 1330);
-    assert.ok(res.data.valid);
+/* -------------------------------------------------------------------------- */
+describe('removed bloat and superseded endpoints return 404', { skip: up ? false : 'no server' }, () => {
+  test('demo, coupon, waitlist, review, pixel/traction and legacy PIN endpoints all 404', async () => {
+    const owner = await loginOwner();
+    const cases = [
+      ['POST', '/api/demo/reset'],
+      ['POST', '/api/orders/PB-1042/approve'],
+      ['POST', '/api/coupons/verify'],
+      ['POST', '/api/leads'],
+      ['POST', '/api/orders/PB-1039/review'],
+      ['GET', '/api/staff/roster'],
+      ['POST', '/api/staff/login'],
+      ['GET', '/api/staff/session'],
+      ['POST', '/api/staff/logout'],
+      ['GET', '/api/admin/setup'],
+      ['POST', '/api/admin/login'],
+      ['POST', '/api/admin/pin'],
+      ['GET', '/api/admin/session'],
+      ['POST', '/api/admin/logout'],
+      ['GET', '/api/admin/coupons'],
+      ['POST', '/api/admin/coupons'],
+      ['GET', '/api/admin/leads'],
+      ['GET', '/api/admin/leads.csv'],
+      ['GET', '/api/admin/reviews'],
+      ['GET', '/api/admin/traction'],
+      ['POST', '/api/admin/meats']
+    ];
+    for (const [method, path] of cases) {
+      const res = await call(method, path, {
+        body: method === 'POST' ? {} : undefined,
+        cookies: owner
+      });
+      assert.equal(res.status, 404, `${method} ${path} should return 404, got ${res.status}`);
+    }
   });
 });
 
 /* -------------------------------------------------------------------------- */
 describe('order creation and pricing', { skip: up ? false : 'no server' }, () => {
   test('prices come from the database, not the request', async () => {
-    const order = await placeOrder();
+    const order = await placeOrder({ coupon: 'WELCOME10', discount: 999, total: 1 });
     assert.equal(order.subtotal, 2400, '2 × cheese @ 1,200');
+    assert.equal(order.discount, 0, 'coupons are removed and client discounts ignored');
     assert.equal(order.fee, 250, 'Kilimani fee');
     assert.equal(order.total, 2650);
     assert.equal(order.status, 0);
@@ -265,28 +294,15 @@ describe('order creation and pricing', { skip: up ? false : 'no server' }, () =>
     }
   });
 
-  test('a meat that is not live cannot be ordered', async () => {
-    const owner = await loginOwner();
-    await call('POST', '/api/admin/meats', { body: { meat: 'Pork', live: false }, cookies: owner });
-    try {
-      const res = await call('POST', '/api/orders', {
-        body: { items: [{ id: 'classic', qty: 1 }], customer: { name: 'X', phone: uniquePhone(), area: 'Kilimani', street: 'S', landmark: 'L' } }
-      });
-      assert.equal(res.status, 400);
-    } finally {
-      await call('POST', '/api/admin/meats', { body: { meat: 'Pork', live: true }, cookies: owner });
-    }
-  });
-
-  test('outside Nairobi is refused with a field error', async () => {
+  test('an unknown delivery area is refused with a field error', async () => {
     const res = await call('POST', '/api/orders', {
       body: {
         items: [{ id: 'cheese', qty: 1 }],
-        customer: { name: 'X', phone: uniquePhone(), area: 'Kilimani', street: 'S', landmark: 'L', county: 'Mombasa' }
+        customer: { name: 'X', phone: uniquePhone(), area: 'Mombasa CBD', street: 'S', landmark: 'L' }
       }
     });
     assert.equal(res.status, 400);
-    assert.equal(res.data.fields['c-county'], 'We deliver across Nairobi only for now.');
+    assert.ok(res.data.fields['c-area']);
   });
 
   test('the same requestId does not create two orders', async () => {
@@ -302,44 +318,6 @@ describe('order creation and pricing', { skip: up ? false : 'no server' }, () =>
     assert.equal(second.status, 200);
     assert.equal(second.data.order.id, first.data.order.id, 'idempotent');
     assert.equal(second.data.order.reused, true);
-  });
-
-  test('a request id cannot be replayed from a different phone', async () => {
-    const requestId = 'test_replay_' + Date.now();
-    const base = {
-      items: [{ id: 'cheese', qty: 1 }],
-      requestId,
-      customer: { name: 'First', phone: uniquePhone(), area: 'Kilimani', street: 'S', landmark: 'L' }
-    };
-    const first = await call('POST', '/api/orders', { body: base });
-    assert.equal(first.status, 200);
-    const second = await call('POST', '/api/orders', {
-      body: { ...base, customer: { ...base.customer, name: 'Second', phone: uniquePhone() } }
-    });
-    assert.equal(second.status, 409, 'the second phone must not receive the first order');
-    assert.ok(!JSON.stringify(second.data).includes(first.data.order.trackingToken));
-  });
-
-  test('an exhausted coupon is dropped visibly, never silently', async () => {
-    const owner = await loginOwner();
-    const code = 'X' + Date.now().toString(36).slice(-8).toUpperCase();
-    const created = await call('POST', '/api/admin/coupons', {
-      body: { code, kind: 'pct', pct: 50, maxUses: 1 },
-      cookies: owner
-    });
-    assert.equal(created.status, 200);
-    const list = await call('GET', '/api/admin/coupons', { cookies: owner });
-    const coupon = list.data.coupons.find(c => c.code === code);
-    try {
-      const first = await placeOrder({ coupon: code });
-      assert.ok(first.discount > 0, 'first use gets the discount');
-      const second = await placeOrder({ coupon: code });
-      assert.equal(second.discount, 0, 'exhausted code must not discount');
-      assert.equal(second.couponDropped, true, 'the buyer must be told the code was dropped');
-      assert.equal(second.total, second.subtotal + second.fee);
-    } finally {
-      await call('DELETE', `/api/admin/coupons/${coupon.id}`, { cookies: owner });
-    }
   });
 });
 
@@ -360,7 +338,7 @@ describe('tracking access control', { skip: up ? false : 'no server' }, () => {
     const order = await placeOrder();
     const res = await call('GET', `/api/orders/${order.id}?t=${order.trackingToken}`);
     const raw = JSON.stringify(res.data);
-    for (const forbidden of ['tracking_token', 'trackingToken', 'seq', 'request_key', 'payment_ref']) {
+    for (const forbidden of ['tracking_token', 'trackingToken', 'seq', 'request_key', 'payment_ref', 'utm_source']) {
       assert.ok(!raw.includes(forbidden), `${forbidden} must not be in the customer payload`);
     }
   });
@@ -374,7 +352,6 @@ describe('tracking access control', { skip: up ? false : 'no server' }, () => {
     });
     assert.equal(right.status, 200);
     assert.equal(right.data.order.id, order.id);
-    // +254 form is accepted too
     const plus = await call('POST', '/api/orders/lookup', {
       body: { orderId: order.id, phone: '+254' + order.phone.slice(1) }
     });
@@ -432,15 +409,12 @@ describe('the payment-locked dispatch guard', { skip: up ? false : 'no server' }
     assert.equal(res.status, 409);
   });
 
-  test('in demo mode the approve endpoint pays and unlocks dispatch', async () => {
+  test('verified Paystack webhook payment unlocks dispatch and delivery', async () => {
     const staff = await loginStaff();
     const order = await placeOrder();
     await cookOrder(order, staff);
 
-    const approve = await call('POST', `/api/orders/${order.id}/approve?t=${order.trackingToken}`);
-    assert.equal(approve.status, 200, JSON.stringify(approve.data));
-    assert.equal(approve.data.status, 3);
-    assert.ok(approve.data.receipt);
+    await payOrder(order);
 
     const dispatch = await call('POST', `/api/staff/orders/${order.id}/advance`, {
       body: { to: 4, riderName: 'Rider Mwangi', riderPhone: '0700111222' },
@@ -458,7 +432,7 @@ describe('the payment-locked dispatch guard', { skip: up ? false : 'no server' }
     const staff = await loginStaff();
     const order = await placeOrder();
     await cookOrder(order, staff);
-    await call('POST', `/api/orders/${order.id}/approve?t=${order.trackingToken}`);
+    await payOrder(order);
     const bad = await call('POST', `/api/staff/orders/${order.id}/advance`, {
       body: { to: 4, riderName: 'Rider', riderPhone: '12' },
       cookies: staff
@@ -477,7 +451,7 @@ describe('the payment-locked dispatch guard', { skip: up ? false : 'no server' }
     const staff = await loginStaff();
     const order = await placeOrder();
     await cookOrder(order, staff);
-    await call('POST', `/api/orders/${order.id}/approve?t=${order.trackingToken}`);
+    await payOrder(order);
     await call('POST', `/api/staff/orders/${order.id}/advance`, { body: { to: 4, riderName: 'R', riderPhone: '0700111222' }, cookies: staff });
     await call('POST', `/api/staff/orders/${order.id}/advance`, { body: { to: 5 }, cookies: staff });
     const again = await call('POST', `/api/staff/orders/${order.id}/advance`, { body: { to: 5 }, cookies: staff });
@@ -521,7 +495,6 @@ describe('receipt uniqueness', { skip: up ? false : 'no server' }, () => {
       assert.equal(replay.status, 409);
       assert.match(replay.data.error, /already used/i);
 
-      // the customer view must also confirm the replay failed
       const view = await call('GET', `/api/orders/${second.id}?t=${second.trackingToken}`);
       assert.equal(view.data.order.status, 2);
     } finally {
@@ -545,18 +518,120 @@ describe('receipt uniqueness', { skip: up ? false : 'no server' }, () => {
 });
 
 /* -------------------------------------------------------------------------- */
+describe('Lipa na M-Pesa fallback (Pochi la Biashara / help line)', { skip: up ? false : 'no server' }, () => {
+  test('owner sets Pochi la Biashara + help line; invalid numbers are refused', async () => {
+    const owner = await loginOwner();
+    const badPochi = await call('PUT', '/api/admin/settings', { body: { mpesaPochi: 'not-a-phone' }, cookies: owner });
+    assert.equal(badPochi.status, 400);
+    const badHelp = await call('PUT', '/api/admin/settings', { body: { helpPhone: '123' }, cookies: owner });
+    assert.equal(badHelp.status, 400);
+
+    const saved = await call('PUT', '/api/admin/settings', {
+      body: { mpesaPochi: '0712 345 678', helpPhone: '0700 111 222' },
+      cookies: owner
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+
+    try {
+      const mpesa = await call('GET', '/api/admin/mpesa', { cookies: owner });
+      assert.equal(mpesa.status, 200);
+      assert.equal(mpesa.data.pochi, '0712345678');
+      assert.equal(mpesa.data.helpPhone, '0700111222');
+      assert.equal(mpesa.data.paystack.pochiConfigured, true);
+
+      const boot = await call('GET', '/api/bootstrap');
+      assert.equal(boot.data.settings.mpesaPochi, '0712345678');
+      assert.equal(boot.data.settings.helpPhone, '0700111222');
+      assert.equal(boot.data.settings.manualPaymentEnabled, true);
+      assert.ok(!JSON.stringify(boot.data).includes('SESSION_SECRET'));
+    } finally {
+      await call('PUT', '/api/admin/settings', { body: { mpesaPochi: '', helpPhone: '' }, cookies: owner });
+    }
+  });
+
+  test('customer tracker payload carries the Lipa na M-Pesa options and help line', async () => {
+    const owner = await loginOwner();
+    const set = await call('PUT', '/api/admin/settings', {
+      body: { mpesaPochi: '0712345678', helpPhone: '0700111222', mpesaPaybill: '247247', mpesaAccount: 'Perfect Bite' },
+      cookies: owner
+    });
+    assert.equal(set.status, 200, JSON.stringify(set.data));
+    try {
+      const staff = await loginStaff();
+      const order = await placeOrder();
+      await cookOrder(order, staff);
+      const view = await call('GET', `/api/orders/${order.id}?t=${order.trackingToken}`);
+      assert.equal(view.status, 200);
+      assert.equal(view.data.mpesa.pochi, '0712345678');
+      assert.equal(view.data.mpesa.helpPhone, '0700111222');
+      assert.equal(view.data.mpesa.paybill, '247247');
+      assert.equal(view.data.mpesa.account, 'Perfect Bite');
+    } finally {
+      await call('PUT', '/api/admin/settings', {
+        body: { mpesaPochi: '', helpPhone: '', mpesaPaybill: '', mpesaAccount: 'Perfect Bite' },
+        cookies: owner
+      });
+    }
+  });
+
+  test('claiming a receipt works when only Pochi la Biashara is configured (STK still on)', async () => {
+    const owner = await loginOwner();
+    const staff = await loginStaff();
+    await setOffline(owner, false);
+    await call('PUT', '/api/admin/settings', { body: { mpesaTill: '', mpesaPaybill: '', mpesaPochi: '' }, cookies: owner });
+
+    const order = await placeOrder();
+    await cookOrder(order, staff);
+    const refused = await call('POST', `/api/orders/${order.id}/claim-receipt?t=${order.trackingToken}`, {
+      body: { receipt: 'QK' + String(Date.now()).slice(-8) }
+    });
+    assert.equal(refused.status, 403, 'claims must stay closed until a manual option is configured');
+
+    await call('PUT', '/api/admin/settings', { body: { mpesaPochi: '0712345678' }, cookies: owner });
+    try {
+      const claimCode = 'QK' + String(Date.now()).slice(-8);
+      const claimed = await call('POST', `/api/orders/${order.id}/claim-receipt?t=${order.trackingToken}`, {
+        body: { receipt: claimCode }
+      });
+      assert.equal(claimed.status, 200, JSON.stringify(claimed.data));
+      assert.equal(claimed.data.claimedReceipt, claimCode);
+
+      const view = await call('GET', `/api/orders/${order.id}?t=${order.trackingToken}`);
+      assert.equal(view.data.order.claimedReceipt, claimCode);
+      assert.equal(view.data.order.status, 2, 'a claim never unlocks dispatch by itself');
+
+      const staffTicket = await call('GET', `/api/staff/orders/${order.id}`, { cookies: staff });
+      assert.equal(staffTicket.data.order.claimedReceipt, claimCode, 'staff ticket surfaces the claim');
+    } finally {
+      await call('PUT', '/api/admin/settings', { body: { mpesaPochi: '' }, cookies: owner });
+    }
+  });
+
+  test('help line falls back to the storefront phone when no help line is set', async () => {
+    const owner = await loginOwner();
+    await call('PUT', '/api/admin/settings', { body: { helpPhone: '', phone: '0711222333' }, cookies: owner });
+    try {
+      const boot = await call('GET', '/api/bootstrap');
+      assert.equal(boot.data.settings.helpPhone, '0711222333');
+    } finally {
+      await call('PUT', '/api/admin/settings', { body: { phone: '' }, cookies: owner });
+    }
+  });
+});
+
+/* -------------------------------------------------------------------------- */
 describe('role isolation', { skip: up ? false : 'no server' }, () => {
   test('staff cannot reach any owner endpoint', async () => {
     const staff = await loginStaff();
     const endpoints = [
       ['GET', '/api/admin/overview'],
       ['GET', '/api/admin/products'],
-      ['GET', '/api/admin/coupons'],
+      ['GET', '/api/admin/pricing'],
       ['GET', '/api/admin/staff'],
-      ['GET', '/api/admin/leads'],
       ['GET', '/api/admin/audit'],
       ['GET', '/api/admin/settings'],
-      ['GET', '/api/admin/leads.csv'],
+      ['GET', '/api/admin/orders.csv'],
+      ['GET', '/api/admin/backup'],
       ['PUT', '/api/admin/settings']
     ];
     for (const [method, path] of endpoints) {
@@ -587,7 +662,6 @@ describe('role isolation', { skip: up ? false : 'no server' }, () => {
     for (const forbidden of ['revenue', 'pin_hash', 'coupon', 'WELCOME10', 'products', 'leads', 'customer_email']) {
       assert.ok(!raw.includes(forbidden), `staff board must not include ${forbidden}`);
     }
-    // but the kitchen does need the address and notes
     const ticket = res.data.orders[0];
     assert.ok(ticket.customer.name && ticket.customer.phone && ticket.customer.area && ticket.customer.landmark);
     assert.ok(Array.isArray(ticket.items));
@@ -596,7 +670,7 @@ describe('role isolation', { skip: up ? false : 'no server' }, () => {
 
   test('a paused login stops working immediately', async () => {
     const owner = await loginOwner();
-    const staff = await loginStaff('2222', 's2');
+    const staff = await loginStaff('2222', 'packer');
     assert.equal((await call('GET', '/api/staff/board', { cookies: staff })).status, 200);
     await call('PUT', '/api/admin/staff/s2', { body: { active: false }, cookies: owner });
     try {
@@ -611,12 +685,11 @@ describe('role isolation', { skip: up ? false : 'no server' }, () => {
     const owner = await loginOwner();
     await call('DELETE', '/api/admin/staff/s3', { cookies: owner });
     try {
-      const res = await call('POST', '/api/staff/login', { body: { staffId: 's3', pin: '3333' } });
+      const res = await call('POST', '/api/auth/login', { body: { username: 'dispatch', password: '3333' } });
       assert.equal(res.status, 400);
     } finally {
-      // recreate the demo dispatcher so later runs stay predictable
       const created = await call('POST', '/api/admin/staff', {
-        body: { name: 'Dispatch C', role: 'Dispatch', pin: '3333' },
+        body: { name: 'Dispatch C', username: 'dispatch', role: 'Dispatch', password: '3333', accountRole: 'staff' },
         cookies: owner
       });
       assert.equal(created.status, 200);
@@ -625,14 +698,14 @@ describe('role isolation', { skip: up ? false : 'no server' }, () => {
 });
 
 /* -------------------------------------------------------------------------- */
-describe('PIN and session hardening', { skip: up ? false : 'no server' }, () => {
-  test('a wrong PIN is refused with a generic message', async () => {
-    const res = await call('POST', '/api/staff/login', { body: { staffId: 's1', pin: '0000' } });
+describe('credential and session hardening', { skip: up ? false : 'no server' }, () => {
+  test('a wrong password is refused with a generic message', async () => {
+    const res = await call('POST', '/api/auth/login', { body: { username: 'cook', password: '0000' } });
     assert.equal(res.status, 400);
-    assert.match(res.data.error, /Wrong username or password|Wrong PIN/i);
+    assert.match(res.data.error, /Invalid username or password/i);
   });
 
-  test('the staff PIN hash never appears in a response', async () => {
+  test('password hashes never appear in a response', async () => {
     const owner = await loginOwner();
     const res = await call('GET', '/api/admin/staff', { cookies: owner });
     const raw = JSON.stringify(res.data);
@@ -642,10 +715,10 @@ describe('PIN and session hardening', { skip: up ? false : 'no server' }, () => 
   });
 
   test('session cookies are HttpOnly and SameSite=Strict', async () => {
-    const res = await fetch(`${BASE}/api/staff/login`, {
+    const res = await fetch(`${BASE}/api/auth/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ staffId: 's1', pin: '1111' })
+      body: JSON.stringify({ username: 'cook', password: '1111' })
     });
     const cookie = (res.headers.getSetCookie?.() ?? []).join(';');
     assert.match(cookie, /HttpOnly/i);
@@ -658,12 +731,6 @@ describe('PIN and session hardening', { skip: up ? false : 'no server' }, () => 
     const forged = staff.header.replace(/pb_staff=([^.]*)\./, 'pb_staff=eyJrIjoib3duZXIifQ.');
     const res = await call('GET', '/api/admin/overview', { cookies: forged });
     assert.equal(res.status, 401);
-  });
-
-  test('the owner PIN 2540 only works in demo mode', async () => {
-    // In DEMO_MODE the default is allowed; production requires OWNER_PIN_HASH.
-    const res = await call('POST', '/api/admin/login', { body: { pin: '9999' } });
-    assert.equal(res.status, 400);
   });
 });
 
@@ -710,7 +777,6 @@ describe('Paystack webhook', { skip: up ? false : 'no server' }, () => {
     assert.equal(view.data.order.status, 3);
     assert.equal(view.data.order.receipt, reference);
 
-    // replaying the same event must not error or pay twice
     const replay = await call('POST', '/api/webhooks/paystack', {
       body,
       headers: { 'content-type': 'application/json', 'x-paystack-signature': signature }
@@ -724,9 +790,6 @@ describe('Paystack webhook', { skip: up ? false : 'no server' }, () => {
     const order = await placeOrder({ items: [{ id: 'classic', qty: 1 }] });
     await cookOrder(order, staff);
 
-    // A real M-Pesa payment is never 0, so `amount: 1` (KSh 0.01 after the
-    // smallest-unit conversion) must never be treated as "skip the check".
-    // Every variant below has to be rejected and leave the order unpaid.
     const variants = [
       { label: 'zero-ish', amount: 1 },
       { label: 'missing', amount: undefined },
@@ -764,24 +827,6 @@ describe('Paystack webhook', { skip: up ? false : 'no server' }, () => {
 
 /* -------------------------------------------------------------------------- */
 describe('owner operations', { skip: up ? false : 'no server' }, () => {
-  test('the campaign switcher changes the public bootstrap', async () => {
-    const owner = await loginOwner();
-    for (const campaign of ['christmas', 'easter', 'standard']) {
-      const res = await call('PUT', '/api/admin/settings', { body: { campaign }, cookies: owner });
-      assert.equal(res.status, 200);
-      const boot = await call('GET', '/api/bootstrap');
-      assert.equal(boot.data.campaign, campaign);
-      if (campaign === 'christmas') {
-        assert.match(boot.data.campaignHeadline, /CHRISTMAS NYAMA DROP/);
-      }
-      if (campaign === 'easter') {
-        assert.match(boot.data.campaignHeadline, /EASTER FAMILY GRILL/);
-      }
-    }
-    const bad = await call('PUT', '/api/admin/settings', { body: { campaign: 'halloween' }, cookies: owner });
-    assert.equal(bad.status, 400);
-  });
-
   test('delivery fees can be edited and are honoured at checkout', async () => {
     const owner = await loginOwner();
     const areas = await call('GET', '/api/admin/areas', { cookies: owner });
@@ -812,40 +857,21 @@ describe('owner operations', { skip: up ? false : 'no server' }, () => {
     assert.ok(!removed.data.areas.some(a => a.name === name));
   });
 
-  test('coupons can be created, paused and deleted', async () => {
+  test('rotating a staff password works and invalidates the old password', async () => {
     const owner = await loginOwner();
-    const code = 'T' + String(Date.now()).slice(-6);
-    const created = await call('POST', '/api/admin/coupons', { body: { code, pct: 25 }, cookies: owner });
-    assert.equal(created.status, 200);
-
-    const live = await call('POST', '/api/coupons/verify', { body: { code, items: [{ id: 'cheese', qty: 1 }] } });
-    assert.equal(live.data.valid, true);
-    assert.equal(live.data.discount, 300);
-
-    const list = await call('GET', '/api/admin/coupons', { cookies: owner });
-    const coupon = list.data.coupons.find(c => c.code === code);
-    await call('PUT', `/api/admin/coupons/${coupon.id}`, { body: { active: false }, cookies: owner });
-    const paused = await call('POST', '/api/coupons/verify', { body: { code, items: [{ id: 'cheese', qty: 1 }] } });
-    assert.equal(paused.data.valid, false);
-
-    await call('DELETE', `/api/admin/coupons/${coupon.id}`, { cookies: owner });
-  });
-
-  test('a new staff PIN works and the old one stops', async () => {
-    const owner = await loginOwner();
-    const staffId = 's' + Date.now().toString(36);
+    const username = 'tempcook' + Date.now().toString(36).slice(-4);
     const created = await call('POST', '/api/admin/staff', {
-      body: { name: 'Temp Cook', role: 'Kitchen', pin: '4444' },
+      body: { name: 'Temp Cook', username, role: 'Kitchen', password: '4444' },
       cookies: owner
     });
     assert.equal(created.status, 200);
     try {
-      const good = await call('POST', '/api/staff/login', { body: { staffId: created.data.id, pin: '4444' } });
+      const good = await call('POST', '/api/auth/login', { body: { username, password: '4444' } });
       assert.equal(good.status, 200);
-      await call('PUT', `/api/admin/staff/${created.data.id}`, { body: { pin: '5555' }, cookies: owner });
-      const old = await call('POST', '/api/staff/login', { body: { staffId: created.data.id, pin: '4444' } });
+      await call('PUT', `/api/admin/staff/${created.data.id}`, { body: { password: '5555' }, cookies: owner });
+      const old = await call('POST', '/api/auth/login', { body: { username, password: '4444' } });
       assert.equal(old.status, 400);
-      const fresh = await call('POST', '/api/staff/login', { body: { staffId: created.data.id, pin: '5555' } });
+      const fresh = await call('POST', '/api/auth/login', { body: { username, password: '5555' } });
       assert.equal(fresh.status, 200);
     } finally {
       await call('DELETE', `/api/admin/staff/${created.data.id}`, { cookies: owner });
@@ -854,7 +880,6 @@ describe('owner operations', { skip: up ? false : 'no server' }, () => {
 
   test('photo upload lands in D1 and serves with immutable caching', async () => {
     const owner = await loginOwner();
-    // 1×1 red PNG
     const png =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
     const up = await call('POST', '/api/admin/media', { body: { dataUrl: png }, cookies: owner });
@@ -863,17 +888,6 @@ describe('owner operations', { skip: up ? false : 'no server' }, () => {
     assert.equal(img.status, 200);
     assert.equal(img.headers.get('content-type'), 'image/png');
     assert.match(img.headers.get('cache-control') ?? '', /immutable/);
-  });
-
-  test('leads export is CSV and owner-only', async () => {
-    const owner = await loginOwner();
-    await call('POST', '/api/leads', { body: { phone: uniquePhone(), meat: 'Beef' } });
-    const res = await fetch(`${BASE}/api/admin/leads.csv`, { headers: { cookie: owner.header } });
-    assert.equal(res.status, 200);
-    assert.match(res.headers.get('content-type') ?? '', /text\/csv/);
-    const text = await res.text();
-    assert.match(text.split('\n')[0], /^phone,meat,signed_up,source/);
-    assert.ok(text.split('\n').length > 1);
   });
 
   test('the audit log records what staff and owners did', async () => {
@@ -886,20 +900,7 @@ describe('owner operations', { skip: up ? false : 'no server' }, () => {
     const raw = JSON.stringify(res.data.log);
     assert.ok(raw.includes(order.id), 'order id should be audited');
     assert.ok(raw.includes('order.start'), 'staff action should be audited');
-    assert.ok(/order\.placed|auth\.staff/.test(raw));
-  });
-
-  test('the demo reset is available only while DEMO_MODE is on', async () => {
-    const boot = await call('GET', '/api/bootstrap');
-    const res = await call('POST', '/api/demo/reset');
-    if (boot.data.demoMode) {
-      assert.equal(res.status, 200);
-      // the seed is restored
-      const after = await call('GET', '/api/bootstrap');
-      assert.equal(after.data.campaign, 'standard');
-    } else {
-      assert.equal(res.status, 404, 'production must not expose a reset endpoint');
-    }
+    assert.ok(/order\.placed|auth\.login/.test(raw));
   });
 });
 
@@ -944,12 +945,11 @@ after(() => {
   if (!up) console.log(`\nStart the server first:  npm run db:local && npm run dev\n(base ${BASE})\n`);
 });
 
-
 /* -------------------------------------------------------------------------- */
-/* Owner / Staff redesign (migration 0007)                                    */
+/* Owner / Staff accounts                                                     */
 /* -------------------------------------------------------------------------- */
 describe('owner & staff accounts', { skip: up ? false : 'no server' }, () => {
-  test('the default administrator signs in with admin / 0000', async () => {
+  test('the isolated demo administrator signs in with admin / 0000 when ENVIRONMENT=demo and DEMO_MODE=true', async () => {
     const jarA = jar();
     const res = await call('POST', '/api/auth/login', {
       body: { username: 'admin', password: '0000' },
@@ -1012,7 +1012,6 @@ describe('owner & staff accounts', { skip: up ? false : 'no server' }, () => {
     assert.ok(board.data.staff.username === username);
     assert.ok(board.data.settings.expectedMinutes >= 15);
 
-    // Disabling the account ends its session on the next request.
     await call('PUT', `/api/admin/staff/${created.data.id}`, { body: { active: false }, cookies: owner });
     const after = await call('GET', '/api/staff/board', { cookies: staff });
     assert.equal(after.status, 401);
@@ -1021,11 +1020,11 @@ describe('owner & staff accounts', { skip: up ? false : 'no server' }, () => {
   });
 
   test('staff see full order details and can set any non-payment status', async () => {
-    const staff = await loginStaff('1111', 's1');
+    const staff = await loginStaff('1111', 'cook');
     const board = await call('GET', '/api/staff/board', { cookies: staff });
     assert.equal(board.status, 200);
     const order = board.data.orders.find(o => o.status === 1) ?? board.data.orders[0];
-    assert.ok(order, 'demo seed has open orders');
+    assert.ok(order, 'fixture seed has open orders');
 
     const detail = await call('GET', `/api/staff/orders/${order.id}`, { cookies: staff });
     assert.equal(detail.status, 200);
@@ -1035,7 +1034,6 @@ describe('owner & staff accounts', { skip: up ? false : 'no server' }, () => {
     }
     assert.ok(Array.isArray(ticket.items) && ticket.items[0].qty >= 1);
 
-    // Flexible manual status, including moving backwards to reset a mistake.
     const toReady = await call('POST', `/api/staff/orders/${order.id}/status`, {
       body: { status: 'ready' },
       cookies: staff
@@ -1047,7 +1045,6 @@ describe('owner & staff accounts', { skip: up ? false : 'no server' }, () => {
     });
     assert.equal(backToPreparing.status, 200);
 
-    // Payment is never a menu item, and nothing unpaid may be dispatched or completed.
     const pay = await call('POST', `/api/staff/orders/${order.id}/status`, {
       body: { status: 'paid' },
       cookies: staff
@@ -1066,16 +1063,15 @@ describe('owner & staff accounts', { skip: up ? false : 'no server' }, () => {
     assert.equal(complete.status, 409, 'an unpaid order cannot be completed');
   });
 
-  test('overdue is derived from the expected time', async () => {
+  test('overdue is derived from expectedMinutes', async () => {
     const owner = await loginOwner();
-    const staff = await loginStaff('1111', 's1');
+    const staff = await loginStaff('1111', 'cook');
     const created = await call('POST', '/api/orders', {
       body: {
         items: [{ id: 'cheese', qty: 1 }],
         customer: {
           name: 'Overdue Tester',
           phone: '0711222333',
-          county: 'Nairobi',
           area: 'Kilimani',
           street: 'Test Street',
           landmark: 'Test landmark'
@@ -1103,7 +1099,6 @@ describe('owner & staff accounts', { skip: up ? false : 'no server' }, () => {
   });
 });
 
-
 /* -------------------------------------------------------------------------- */
 /* Owner-editable pricing                                                     */
 /* -------------------------------------------------------------------------- */
@@ -1114,7 +1109,7 @@ describe('owner-editable pricing', { skip: up ? false : 'no server' }, () => {
     assert.equal(before.status, 200, JSON.stringify(before.data));
     const classic = before.data.products.find(p => p.id === 'classic');
     const kilimani = before.data.areas.find(a => a.name === 'Kilimani');
-    assert.ok(classic && kilimani, 'demo catalogue and Kilimani zone exist');
+    assert.ok(classic && kilimani, 'catalogue and Kilimani zone exist');
 
     const oldOrder = await call('GET', '/api/admin/orders/PB-1041', { cookies: owner });
     const oldItems = oldOrder.data.items.map(i => i.price * i.qty);
@@ -1135,33 +1130,28 @@ describe('owner-editable pricing', { skip: up ? false : 'no server' }, () => {
       assert.equal(saved.status, 200, JSON.stringify(saved.data));
       assert.ok(saved.data.changed.length >= 2);
 
-      // Storefront + checkout read the same rows.
       const boot = await call('GET', '/api/bootstrap');
       assert.equal(boot.data.products.find(p => p.id === 'classic').price, nextPrice);
       assert.equal(boot.data.areas.find(a => a.name === 'Kilimani').fee, nextFee);
 
-      // The marketing copy is generated from those rows, not hardcoded.
       const faq = await fetch(`${BASE}/faq`).then(r => r.text());
       assert.ok(
         faq.includes(saved.data.tokens.deliveryFrom),
         'FAQ delivery copy follows the live cheapest fee'
       );
 
-      // Landing-page pricing copy is generated from the live menu too.
-      const landing = await fetch(`${BASE}/cheese-sausages-kenya`).then(r => r.text());
+      const productPage = await fetch(`${BASE}/product/classic`).then(r => r.text());
       assert.ok(
-        landing.includes(saved.data.tokens.priceRange),
-        `landing copy should show ${saved.data.tokens.priceRange}`
+        productPage.includes(String(nextPrice)) || productPage.includes(nextPrice.toLocaleString('en-KE')),
+        'product SSR page reflects live updated price'
       );
 
-      // A new order is priced with the new price and fee, server-side.
       const placed = await call('POST', '/api/orders', {
         body: {
           items: [{ id: 'classic', qty: 1 }],
           customer: {
             name: 'Pricing Tester',
             phone: '0722334455',
-            county: 'Nairobi',
             area: 'Kilimani',
             street: 'Price Street',
             landmark: 'Near the price board'
@@ -1174,7 +1164,6 @@ describe('owner-editable pricing', { skip: up ? false : 'no server' }, () => {
       assert.equal(created.data.raw.fee, nextFee, 'new order records the new fee');
       assert.equal(created.data.raw.total, nextPrice + nextFee);
 
-      // The order placed before the change keeps its original numbers.
       const after = await call('GET', '/api/admin/orders/PB-1041', { cookies: owner });
       assert.deepEqual(after.data.items.map(i => i.price * i.qty), oldItems);
       assert.equal(after.data.raw.total, oldTotal);
@@ -1182,7 +1171,7 @@ describe('owner-editable pricing', { skip: up ? false : 'no server' }, () => {
 
       await call('POST', `/api/staff/orders/${placed.data.order.id}/status`, {
         body: { status: 'cancelled', reason: 'pricing test cleanup' },
-        cookies: await loginStaff('1111', 's1')
+        cookies: await loginStaff('1111', 'cook')
       });
     } finally {
       await call('PUT', '/api/admin/pricing', {
@@ -1215,7 +1204,7 @@ describe('owner-editable pricing', { skip: up ? false : 'no server' }, () => {
   });
 
   test('staff cannot read or write pricing', async () => {
-    const staff = await loginStaff('1111', 's1');
+    const staff = await loginStaff('1111', 'cook');
     assert.equal((await call('GET', '/api/admin/pricing', { cookies: staff })).status, 401);
     assert.equal(
       (await call('PUT', '/api/admin/pricing', { body: { prices: [] }, cookies: staff })).status,

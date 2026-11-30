@@ -10,10 +10,8 @@ import {
   theme,
   access,
   on,
-  ksh,
   normalisePhone,
   normaliseOrderId,
-  computeCouponDiscount,
 } from './store.js';
 import {
   $,
@@ -27,19 +25,9 @@ import {
   closeDialog,
   beep,
 } from './ui.js';
-import { GEO } from './geo.js';
 import { parseLocation, hashToPath, go, installLinkHandler, TITLES } from './router.js';
+import { renderHeader, renderFooter, toggleTheme, onScroll } from './views/chrome.js';
 import {
-  renderHeader,
-  renderFooter,
-  renderBanner,
-  renderDemoBar,
-  toggleTheme,
-  onScroll,
-  setDemoCollapsed,
-} from './views/chrome.js';
-import {
-  chooser,
   heroInfo,
   productView,
   aboutView,
@@ -48,17 +36,8 @@ import {
   notFound,
 } from './views/home.js';
 import { heroPackCta, landingView, orderView } from './views/marketing.js';
-import { LANDING_PAGES } from './seo-copy.js';
-import {
-  captureSource,
-  loadPixels,
-  setBoot,
-  trackEvent,
-  trackVerifiedPurchaseOnce,
-} from './track-analytics.js';
 import {
   bagDialog,
-  searchResults,
   checkoutView,
   validateOrder,
   orderPayload,
@@ -85,8 +64,6 @@ import {
   ownerOrderDetailDialog,
   ownerMenu,
   ownerTeam,
-  ownerReviews,
-  ownerLeads,
   ownerAudit,
   ownerSettings,
   ownerMpesa,
@@ -97,17 +74,15 @@ import {
 async function refreshPublicData() {
   try {
     state.boot = await api.bootstrap();
-    state.meats = { ...state.boot.meats };
-    setBoot(state.boot);
   } catch {
     /* next navigation will retry */
   }
 }
 
 function pageTitle(r) {
-  if (r.name === 'landing' && LANDING_PAGES[r.landing]) return LANDING_PAGES[r.landing].title;
-  if (r.name === 'home')
+  if (r.name === 'home') {
     return 'Handcrafted 800g Gourmet Sausages in Nairobi — Real Meat, No Filler';
+  }
   const name = TITLES[r.name] ?? 'Perfect Bite 254';
   return `${name} · Perfect Bite 254`;
 }
@@ -117,12 +92,15 @@ function pageTitle(r) {
 /* -------------------------------------------------------------------------- */
 let staffSession = null;
 let adminSessionChecked = false;
-let staffBoardSignature = '';
+let ownerConfigured = true;
+
+const loginHint = () =>
+  ownerConfigured
+    ? ''
+    : 'Administrator credentials have not been provisioned for this environment yet.';
 
 async function boot() {
   theme.apply();
-  state.GEO = GEO;
-  window.GEO = GEO;
   const initialRoute = parseLocation();
 
   try {
@@ -147,16 +125,7 @@ async function boot() {
     return;
   }
 
-  state.meats = { ...state.boot.meats };
   state.ready = true;
-  if (state.boot.demoMode && !localStorage.getItem('pb254-bag') && !bag.count()) {
-    const def = state.boot.products?.find((p) => p.id === 'cheese' && p.available) ?? state.boot.products?.find((p) => p.available);
-    if (def) bag.replace([{ id: def.id, qty: 1, note: '' }]);
-  }
-
-  captureSource();
-  setBoot(state.boot);
-  loadPixels(state.boot.marketing);
   renderFooter(route());
   navigate({ first: true });
 }
@@ -166,6 +135,9 @@ async function boot() {
  * is display state only — every API call re-checks the role on the server.
  */
 function applySession(session) {
+  if (typeof session?.ownerConfigured === 'boolean') {
+    ownerConfigured = session.ownerConfigured;
+  }
   if (session?.signedIn && session.role === 'admin') {
     state.owner = true;
     state.ownerName = session.user?.name ?? 'Administrator';
@@ -201,11 +173,7 @@ function navigate({ first = false } = {}) {
   if (changed) state.errors = {};
   if (r.name !== 'track') stopPolling();
   if (r.name !== 'kitchen') stopStaffPolling();
-  if (r.name !== 'kitchen') staffBoardSignature = '';
-  if (r.name !== 'admin') stopAdminPolling();
 
-  renderDemoBar(r);
-  renderBanner(r.name === 'home' || r.name === 'landing' || r.name === 'product');
   renderHeader(r);
   renderFooter(r);
 
@@ -215,9 +183,6 @@ function navigate({ first = false } = {}) {
     switch (r.name) {
       case 'home':
         html = landingView();
-        break;
-      case 'landing':
-        html = landingView(LANDING_PAGES[r.landing]);
         break;
       case 'order':
         html = orderView();
@@ -259,7 +224,7 @@ function navigate({ first = false } = {}) {
   main.innerHTML = html;
   document.title = pageTitle(r);
 
-  if (r.name === 'home' || r.name === 'landing') {
+  if (r.name === 'home') {
     mountWheel();
     if (r.section) {
       requestAnimationFrame(() =>
@@ -271,17 +236,6 @@ function navigate({ first = false } = {}) {
   }
   if (r.name === 'product') {
     window.scrollTo({ top: 0, behavior: 'instant' });
-    const p = (state.boot?.products ?? []).find((x) => x.id === r.arg);
-    if (p) trackEvent('ViewContent', { contentId: p.id, contentName: p.name, value: p.price });
-  }
-  if (r.name === 'checkout' && bag.count()) {
-    trackEvent('InitiateCheckout', {
-      value: bag.subtotal(),
-      items: bag.live().map((l) => {
-        const p = bag.product(l.id);
-        return { id: l.id, name: p?.name ?? l.id, price: p?.price ?? 0, qty: l.qty };
-      }),
-    });
   }
   if (r.name === 'track' && r.arg) openTracker(r.arg, r.token);
   if (r.name === 'kitchen') afterKitchenRender();
@@ -309,59 +263,24 @@ function loadKitchen() {
             resetBoardClock();
             afterKitchenRender();
           } else if (session?.role === 'admin' && currentRoute.name === 'kitchen') {
-            go('/admin');
+            go('/admin', { replace: true });
+          } else if (currentRoute.name === 'kitchen') {
+            $('#main').innerHTML = loginView('', loginHint());
           }
         })
         .catch(() => {});
+    } else if (state.owner) {
+      queueMicrotask(() => go('/admin', { replace: true }));
     }
-    return loginView();
+    return loginView('', loginHint());
   }
   return '<div class="dash-loading"><p class="muted">Loading your orders…</p></div>';
-}
-
-/**
- * Redraw the staff board only when its data (or the chosen view) changed.
- * Rendering every four seconds used to wipe the search box and steal focus
- * while a staff member was typing. Focus and caret are restored when a redraw
- * is genuinely needed.
- */
-function renderStaffBoard(board, { force = false } = {}) {
-  if (currentRoute.name !== 'kitchen' || !board) return;
-  const signature = JSON.stringify({
-    staff: board.staff,
-    orders: board.orders,
-    completed: board.completed,
-    cancelled: board.cancelled,
-    counts: board.counts,
-    offline: board.offlinePayments,
-  });
-  if (!force && signature === staffBoardSignature) return;
-  staffBoardSignature = signature;
-
-  const active = document.activeElement;
-  const bind = active?.dataset?.bind;
-  const caret = active?.selectionStart ?? null;
-  const main = $('#main');
-  if (!main) return;
-  main.innerHTML = staffDashboardView(board);
-  if (bind === 'staffQuery') {
-    const input = main.querySelector('[data-bind=staffQuery]');
-    if (input) {
-      input.focus();
-      const at = caret ?? input.value.length;
-      try {
-        input.setSelectionRange(at, at);
-      } catch {
-        /* not a text input */
-      }
-    }
-  }
 }
 
 async function afterKitchenRender() {
   if (!staffSession) return;
   if (staffSession.accountRole === 'admin') {
-    go('/admin');
+    go('/admin', { replace: true });
     return;
   }
   resetBoardClock();
@@ -374,7 +293,8 @@ async function afterKitchenRender() {
       const hasNew = fresh.some((id) => !state.fresh.has(id));
       if (hasNew && soundEnabled()) beep();
       for (const id of fresh) state.fresh.add(id);
-      renderStaffBoard(board);
+      const main = $('#main');
+      if (main) main.innerHTML = staffDashboardView(board);
     },
     (err) => {
       if (err?.status === 401) {
@@ -394,46 +314,8 @@ const kitchenBoard = () => currentBoard();
 /* -------------------------------------------------------------------------- */
 let ownerTabData = {};
 let ownerTab = 'today';
-const ownerTabSignatures = new Map();
-let adminPollTimer = null;
-
-function stopAdminPolling() {
-  if (adminPollTimer) clearTimeout(adminPollTimer);
-  adminPollTimer = null;
-}
-
-/**
- * Orders and the overview are read-only views, so they can refresh themselves.
- * Other admin tabs hold unsaved form fields and are never redrawn by a timer.
- * Auto-refresh also pauses while a dialog is open, the tab is hidden, or the
- * user is typing in a filter box.
- */
-function scheduleAdminPolling(tab) {
-  stopAdminPolling();
-  if (tab !== 'orders' && tab !== 'today') return;
-  adminPollTimer = setTimeout(async () => {
-    adminPollTimer = null;
-    if (currentRoute.name !== 'admin' || !state.owner) return;
-    const active = document.activeElement;
-    const typing = active && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName);
-    if (document.hidden || $('#dialog')?.open || typing) {
-      scheduleAdminPolling(tab);
-      return;
-    }
-    try {
-      await afterAdminRender(tab, { quiet: true });
-    } catch {
-      scheduleAdminPolling(tab);
-    }
-  }, 10000);
-}
 
 function loadAdmin(tab) {
-  const moved = { delivery: 'pricing', campaign: 'settings', marketing: 'settings' }[tab];
-  if (moved) {
-    go(`/admin/${moved}`, { replace: true });
-    return '<p class="muted">Moved to the consolidated admin section…</p>';
-  }
   ownerTab = tab;
   if (!state.owner) {
     if (!adminSessionChecked) {
@@ -446,14 +328,14 @@ function loadAdmin(tab) {
             reRenderOwner();
             afterAdminRender(currentRoute.arg ?? 'today');
           } else if (staffSession && currentRoute.name === 'admin') {
-            go('/staff');
+            go('/staff', { replace: true });
           } else if (currentRoute.name === 'admin') {
-            $('#main').innerHTML = loginView();
+            $('#main').innerHTML = loginView('', loginHint());
           }
         })
         .catch(() => {});
     }
-    return loginView();
+    return loginView('', loginHint());
   }
   const data = ownerTabData[tab];
   return ownerShell(
@@ -471,16 +353,12 @@ function renderOwnerTab(tab, data) {
       return ownerOrders(data);
     case 'menu':
       return ownerMenu(data);
-    case 'team':
-      return ownerTeam(data.staff ?? data, data.settings);
     case 'pricing':
       return ownerPricing(data);
+    case 'team':
+      return ownerTeam(data.staff ?? data);
     case 'mpesa':
       return ownerMpesa(data);
-    case 'reviews':
-      return ownerReviews(data);
-    case 'leads':
-      return ownerLeads(data);
     case 'audit':
       return ownerAudit(data);
     case 'settings':
@@ -490,78 +368,22 @@ function renderOwnerTab(tab, data) {
   }
 }
 
-async function afterAdminRender(tab, { quiet = false } = {}) {
+async function afterAdminRender(tab) {
   if (!state.owner) return;
-  const onScreen = () => (currentRoute.name === 'admin' ? (currentRoute.arg ?? 'today') : null);
-  /* Only touch the timer for the tab the user is looking at. Saving an order
-     from Today used to fetch Orders, silently killing Today's auto-refresh. */
-  if (onScreen() === tab) stopAdminPolling();
   try {
     const data = await fetchOwnerTab(tab);
     ownerTabData[tab] = data;
-    const signature = JSON.stringify(data);
-    const changed = signature !== ownerTabSignatures.get(tab);
-    ownerTabSignatures.set(tab, signature);
-    if (changed && currentRoute.name === 'admin' && (currentRoute.arg ?? 'today') === tab) {
+    if (currentRoute.name === 'admin' && (currentRoute.arg ?? 'today') === tab) {
       reRenderOwner();
     }
   } catch (err) {
     if (err?.status === 401) {
       state.owner = false;
-      state.ownerName = null;
-      ownerTabData = {};
-      ownerTabSignatures.clear();
-      stopAdminPolling();
       toast('Signed out. Sign in again.', 'err');
       render();
-      return;
+    } else {
+      toast(err?.message ?? 'Could not load that section.', 'err');
     }
-    if (!quiet) toast(err?.message ?? 'Could not load that section.', 'err');
-    /*
-     * An initial load that fails must not leave "Loading…" on screen forever.
-     * Show the real reason and a retry instead; background refreshes keep the
-     * last good data and retry on their own.
-     */
-    if (
-      !ownerTabData[tab] &&
-      currentRoute.name === 'admin' &&
-      (currentRoute.arg ?? 'today') === tab &&
-      $('#main')
-    ) {
-      $('#main').innerHTML = ownerShell(
-        tab,
-        `<section class="panel"><h2>Could not load this section</h2>
-           <p class="err-block" role="alert">${esc(err?.message ?? 'Check your connection and try again.')}</p>
-           <p>${btn('owner-refresh', 'Try again', 'go')}</p></section>`,
-        ownerTabData.today,
-      );
-    }
-  }
-  const current = onScreen();
-  if (current && state.owner) scheduleAdminPolling(current);
-}
-
-/** Dialog forms are transient: never reopen one with another visit's values. */
-function clearDrafts(...keys) {
-  for (const key of keys) delete state.drafts[key];
-}
-
-function clearPrefixedDrafts(...prefixes) {
-  for (const key of Object.keys(state.drafts)) {
-    if (prefixes.some((prefix) => key === prefix || key.startsWith(prefix))) delete state.drafts[key];
-  }
-}
-
-function clearOwnerOrderDrafts() {
-  clearDrafts('ost-status', 'ost-rider', 'ost-rider-phone', 'ost-reason', 'on-note', 'oc-reason');
-  clearPrefixedDrafts('rf-');
-}
-
-/** Refresh the order list and, when it is on screen, Today's live totals. */
-async function refreshOrderViews() {
-  await afterAdminRender('orders');
-  if (currentRoute.name === 'admin' && (currentRoute.arg ?? 'today') === 'today') {
-    await afterAdminRender('today');
   }
 }
 
@@ -588,22 +410,16 @@ async function fetchOwnerTab(tab) {
         sort: flt.ordersSort,
         page: flt.ordersPage || 1,
       });
-    case 'menu': {
-      const [products, settings] = await Promise.all([api.adminProducts(), api.adminSettings()]);
-      return { ...products, settings };
-    }
-    case 'team': {
-      const [staff, settings] = await Promise.all([api.adminStaff(), api.adminSettings()]);
-      return { staff, settings };
-    }
+    case 'menu':
+      return api.adminProducts();
     case 'pricing':
       return api.adminPricing();
+    case 'team': {
+      const staff = await api.adminStaff();
+      return { staff };
+    }
     case 'mpesa':
       return api.adminMpesa();
-    case 'reviews':
-      return api.adminReviews();
-    case 'leads':
-      return api.adminLeads({ meat: flt.leadsMeat, q: flt.leadsQ });
     case 'audit':
       return api.adminAudit({ q: flt.auditQ, page: flt.auditPage || 1 });
     case 'settings':
@@ -624,9 +440,7 @@ async function signOut() {
   ownerTabData = {};
   adminSessionChecked = true;
   stopStaffPolling();
-  stopAdminPolling();
   resetBoardClock();
-  ownerTabSignatures.clear();
   render();
   toast('Signed out.');
 }
@@ -636,18 +450,12 @@ async function signOut() {
 /* -------------------------------------------------------------------------- */
 function render() {
   const r = currentRoute;
-  renderDemoBar(r);
-  renderBanner(r.name === 'home' || r.name === 'landing' || r.name === 'product');
   renderHeader(r);
   const main = $('#main');
   if (!main) return;
   switch (r.name) {
     case 'home':
       main.innerHTML = landingView();
-      mountWheel();
-      break;
-    case 'landing':
-      main.innerHTML = landingView(LANDING_PAGES[r.landing]);
       mountWheel();
       break;
     case 'order':
@@ -661,9 +469,7 @@ function render() {
       break;
     case 'track':
       if (!r.arg) main.innerHTML = trackLookupView(state.lookupError ?? '');
-      else if (trackedOrder?.id === r.arg) {
-        main.innerHTML = trackerView(trackedOrder, { token: access.get(r.arg)?.token });
-      }
+      else if (trackedOrder) main.innerHTML = trackerView(trackedOrder, { mpesa: trackedMpesa });
       break;
     case 'kitchen':
       main.innerHTML = loadKitchen();
@@ -734,7 +540,7 @@ function showSlide(target) {
   state.qty = 1;
   const p = list[state.hero];
   const heroEl = $('.hero');
-  if (heroEl) heroEl.style.setProperty('--tone', p.tone);
+  if (heroEl) heroEl.style.setProperty('--tone', p.tone || '#5C1F1A');
   const ghost = $('.ghost');
   if (ghost) ghost.textContent = p.short;
 
@@ -781,8 +587,9 @@ function mountWheel() {
         : Math.round(start.pos);
     if (Math.abs(dx) < 6 && n > 1) {
       const box = el.getBoundingClientRect();
-      if (e.clientX - box.left > box.width * 0.74)
+      if (e.clientX - box.left > box.width * 0.74) {
         to += e.clientY - box.top > box.height / 2 ? 1 : -1;
+      }
     }
     start = null;
     showSlide(to);
@@ -799,30 +606,19 @@ function mountWheel() {
 /* Tracker                                                                    */
 /* -------------------------------------------------------------------------- */
 let trackedOrder = null;
-/**
- * One request id per unchanged checkout. If the network drops after the server
- * created the order, pressing Place order again reuses this id and the server
- * returns the same order instead of creating a second one.
- */
-let pendingOrderRequest = null;
+let trackedMpesa = null;
 
 async function openTracker(id, token) {
   state.payOtpRef = null;
-  /* Review, OTP and receipt drafts belong to one order, never to the next. */
-  if (trackedOrder?.id !== id) {
-    clearDrafts('r-body', 'claim-receipt', 'pay-otp');
-    state.rating = 0;
-    state.errors = {};
-  }
   const capability = access.get(id) ?? (token ? { token } : null);
   if (capability?.token && !access.get(id)) access.grant(id, capability.token, capability.phone);
   const main = $('#main');
 
   const draw = (data) => {
     trackedOrder = data.order;
-    trackVerifiedPurchaseOnce(data.order);
+    if (data.mpesa) trackedMpesa = data.mpesa;
     if (currentRoute.name !== 'track') return;
-    main.innerHTML = trackerView(data.order, { token: capability?.token });
+    main.innerHTML = trackerView(data.order, { token: capability?.token, mpesa: data.mpesa });
   };
 
   try {
@@ -845,9 +641,7 @@ async function openTracker(id, token) {
         }
         return next;
       },
-      (err, count) => {
-        if (count === 2) toast('Connection lost. Retrying your order updates…', 'err');
-      },
+      () => {},
     );
   } catch (err) {
     stopPolling();
@@ -887,13 +681,6 @@ function addProductWithQty(id, includeNote = false) {
     });
     bumpBag();
     showBag();
-    const p = bag.product(id);
-    trackEvent('AddToCart', {
-      contentId: id,
-      contentName: p?.name ?? id,
-      qty,
-      value: (p?.price ?? 0) * qty,
-    });
     if (currentRoute.name === 'order') render();
   }
 }
@@ -909,37 +696,8 @@ const ACT = {
     el.setAttribute('aria-expanded', String(open));
   },
   theme: () => toggleTheme(currentRoute),
-  search: showSearch,
   bag: showBag,
   close: closeDialog,
-
-  /* demo bar (only rendered when DEMO_MODE=true) */
-  'demo-toggle': () => {
-    setDemoCollapsed(!$('#demoBar')?.classList.contains('collapsed'));
-    renderDemoBar(currentRoute);
-  },
-  'demo-reset': () => {
-    openDialog(
-      'mid',
-      `<h2 style="font-size:30px">Reset demo data?</h2>
-       <p style="margin-block:14px 22px">Orders, staff edits, delivery fees, coupons and the campaign go back to the starting examples.</p>
-       <div class="row">${btn('demo-reset-yes', 'Reset demo data')}${btn('close', 'Keep my changes', 'line')}</div>`,
-      'Reset demo data',
-    );
-  },
-  'demo-reset-yes': async () => {
-    try {
-      const res = await api.demoReset();
-      state.boot = await api.bootstrap();
-      bag.clear();
-      access.clear();
-      closeDialog();
-      toast(res.message ?? 'Demo data reset.');
-      go('/');
-    } catch (err) {
-      toast(err.message, 'err');
-    }
-  },
 
   /* hero & pack cards */
   turn: (arg) => showSlide(wheel.target + Number(arg)),
@@ -969,44 +727,7 @@ const ACT = {
       bumpBag();
       if (currentRoute.name === 'order') render();
       showBag();
-      const p = bag.product(id);
-      trackEvent('AddToCart', {
-        contentId: id,
-        contentName: p?.name ?? id,
-        qty,
-        value: (p?.price ?? 0) * qty,
-      });
     }
-  },
-  pick: (id) => {
-    const qty = Number(state.who) || 1;
-    if (bag.add(id, qty)) {
-      bumpBag();
-      showBag();
-      const p = bag.product(id);
-      trackEvent('AddToCart', {
-        contentId: id,
-        contentName: p?.name ?? id,
-        qty,
-        value: (p?.price ?? 0) * qty,
-      });
-    }
-  },
-  choose: () => {
-    document.getElementById('choose')?.scrollIntoView({ behavior: 'smooth' });
-    $('[data-act=who]')?.focus({ preventScroll: true });
-  },
-  who: (arg) => {
-    state.who = Number(arg) || 2;
-    const sec = $('#choose');
-    if (sec) sec.innerHTML = chooser();
-    else render();
-  },
-  heat: (arg) => {
-    state.heat = arg;
-    const sec = $('#choose');
-    if (sec) sec.innerHTML = chooser();
-    else render();
   },
 
   /* bag & checkout */
@@ -1020,20 +741,6 @@ const ACT = {
   remove: (index) => {
     bag.remove(Number(index));
     bagChanged();
-  },
-  'clear-bag': () => {
-    bag.clear();
-    state.coupon = { code: '', kind: 'pct', pct: 0, amount: 0, minSpend: 0, discount: 0 };
-    delete state.drafts.coupon;
-    state.errors = {};
-    render();
-    toast('Bag cleared.');
-  },
-  'clear-coupon': () => {
-    state.coupon = { code: '', kind: 'pct', pct: 0, amount: 0, minSpend: 0, discount: 0 };
-    delete state.drafts.coupon;
-    state.errors = {};
-    render();
   },
   forget: () => {
     me.forget();
@@ -1060,7 +767,7 @@ const ACT = {
     if (button) button.disabled = true;
     try {
       const res = await api.pay(id, access.get(id));
-      state.payOtpRef = res.state === 'send_otp' ? res.reference ?? null : null;
+      state.payOtpRef = res.state === 'send_otp' ? (res.reference ?? null) : null;
       toast(res.message ?? 'Prompt sent. Check your phone.');
       await refreshTracker(id);
     } catch (err) {
@@ -1083,46 +790,20 @@ const ACT = {
       toast(err.message, 'err');
     }
   },
-  approve: async (id) => {
-    try {
-      await api.demoApprove(id, access.get(id));
-      toast('Payment confirmed (demo).');
-      await refreshTracker(id);
-    } catch (err) {
-      toast(err.message, 'err');
-    }
-  },
-  timeout: () => toast('The prompt timed out. Nothing was charged. Send it again when ready.'),
-  rate: (arg) => {
-    state.rating = Number(arg) || 0;
-    delete state.errors['r-rating'];
-    $$('.stars-picker .seg button').forEach((b) => {
-      b.setAttribute('aria-pressed', String(b.dataset.arg === String(state.rating)));
-    });
-    $('.stars-picker .err')?.remove();
-  },
   support: () => {
     const s = state.boot?.settings ?? {};
-    const supportPhone = s.supportPhone || s.phone;
+    const help = String(s.helpPhone ?? '').trim();
+    const helpDial = help ? `+254${help.replace(/\D/g, '').replace(/^0/, '')}` : '';
     openDialog(
       'mid',
       `<div class="row between"><h2 style="font-size:32px">Get help</h2>
          <button class="icon" data-act="close" aria-label="Close">${icon('close')}</button></div>
-       <p style="margin-block:12px 20px">Have your order number ready and we’ll check on it right away.</p>
-       ${
-         supportPhone || s.whatsapp
-           ? `<div class="row">
-                ${supportPhone ? `<a class="btn go" href="tel:${esc(supportPhone)}">Call ${esc(supportPhone)}</a>` : ''}
-                ${s.whatsapp ? `<a class="btn ${supportPhone ? 'line' : 'go'}" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(s.whatsapp).slice(1))}">WhatsApp ${esc(s.whatsapp)}</a>` : ''}
-              </div>`
-           : `<div class="pay-state" role="status">
-                <b>No support number is published yet</b>
-                <p class="small">The owner has not added a Get Help number. You can still track this order below, or use the contact page for social links.</p>
-              </div>`
-       }
-       <div class="row" style="margin-top:12px">
+       <p style="margin-block:12px 20px">Send us your order number and we’ll check on it right away.${help ? ' If your M-Pesa confirmation SMS is delayed, call the help line.' : ''}</p>
+       <div class="row">
+         ${help ? `<a class="btn go" href="tel:${esc(helpDial)}">Call help line ${esc(help)}</a>` : ''}
+         ${s.whatsapp ? `<a class="btn ${help ? 'line' : 'go'}" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(s.whatsapp).slice(1))}">WhatsApp ${esc(s.whatsapp)}</a>` : ''}
+         ${!help && s.phone ? `<a class="btn line" href="tel:${esc(s.phone)}">Call ${esc(s.phone)}</a>` : ''}
          <a class="btn line" href="/contact">Contact options</a>
-         <a class="btn line" href="/track">Track an order</a>
        </div>`,
       'Support',
     );
@@ -1145,13 +826,13 @@ const ACT = {
     setSound(!soundEnabled());
     if (soundEnabled()) beep();
     const board = kitchenBoard();
-    if (board) renderStaffBoard(board, { force: true });
+    if (board) $('#main').innerHTML = staffDashboardView(board);
   },
   'staff-refresh': async () => {
     try {
       const board = await api.staffBoard(0);
       rememberBoard(board);
-      renderStaffBoard(board, { force: true });
+      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
       toast('Orders refreshed.');
     } catch (err) {
       toast(err.message, 'err');
@@ -1160,10 +841,9 @@ const ACT = {
   'staff-filter': (key) => {
     setStaffFilter(key);
     const board = kitchenBoard();
-    if (board) renderStaffBoard(board, { force: true });
+    if (board) $('#main').innerHTML = staffDashboardView(board);
   },
   'staff-open': async (id) => {
-    clearDrafts(`st-${id}`, `rn-${id}`, `rp-${id}`, `cr-${id}`);
     try {
       const detail = await api.staffOrder(id);
       openDialog('mid', staffOrderDialog(detail), `Order ${id}`);
@@ -1179,7 +859,7 @@ const ACT = {
       closeDialog();
       const board = await api.staffBoard(0);
       rememberBoard(board);
-      renderStaffBoard(board, { force: true });
+      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
     } catch (err) {
       toast(err.message, 'err');
     }
@@ -1206,7 +886,6 @@ const ACT = {
   'owner-staff-edit': (id) => {
     const account = (ownerTabData.team?.staff?.staff ?? []).find((s) => s.id === id);
     if (!account) return;
-    clearDrafts('se-name', 'se-username', 'se-role');
     openDialog('mid', ownerStaffDialog(account), `Edit ${account.name}`);
   },
   'owner-mpesa-test': async () => {
@@ -1225,13 +904,6 @@ const ACT = {
     await afterAdminRender('menu');
     toast('Stock updated.');
   },
-  'owner-meat': async (meat) => {
-    const live = !(state.meats?.[meat] ?? state.boot.meats[meat]);
-    await api.adminMeat(meat, live);
-    await refreshPublicData();
-    await afterAdminRender('menu');
-    toast(`${meat} is now ${live ? 'live' : 'coming soon'}.`);
-  },
   'owner-delete-product': async (id) => {
     openDialog(
       'mid',
@@ -1248,22 +920,19 @@ const ACT = {
     await afterAdminRender('menu');
     toast('Product deleted.');
   },
+  'owner-area-active': async (id) => {
+    const area = (ownerTabData.pricing?.areas ?? []).find((a) => String(a.id) === String(id));
+    if (!area) return;
+    await api.adminUpdateArea(Number(id), { active: area.active === 0 });
+    await refreshPublicData();
+    await afterAdminRender('pricing');
+    toast(`${area.name} ${area.active === 0 ? 'enabled' : 'paused'}.`);
+  },
   'owner-delete-area': async (id) => {
-    await api.adminDeleteArea(id);
+    await api.adminDeleteArea(Number(id));
     await refreshPublicData();
     await afterAdminRender('pricing');
     toast('Zone removed.');
-  },
-  'owner-coupon': async (id) => {
-    const coupon = (ownerTabData.pricing?.coupons ?? []).find((c) => c.id === Number(id));
-    await api.adminUpdateCoupon(Number(id), { active: coupon?.active !== 1 });
-    await afterAdminRender('pricing');
-    toast(coupon?.active === 1 ? 'Coupon paused.' : 'Coupon activated.');
-  },
-  'owner-delete-coupon': async (id) => {
-    await api.adminDeleteCoupon(Number(id));
-    await afterAdminRender('pricing');
-    toast('Coupon deleted.');
   },
   'owner-staff-pause': async (id) => {
     const person = (ownerTabData.team?.staff?.staff ?? []).find((s) => s.id === id);
@@ -1272,14 +941,13 @@ const ACT = {
   },
   'owner-staff-pin': (id) => {
     const person = (ownerTabData.team?.staff?.staff ?? []).find((s) => s.id === id);
-    clearDrafts('newpin');
     openDialog(
       'mid',
       `<h2 style="font-size:30px">Reset ${esc(person?.name ?? 'account')}’s password</h2>
        <p class="muted small" style="margin-block:8px 14px">Any open session for this account ends immediately. Passwords are stored only as salted hashes.</p>
        <form class="stack" data-form="staffpin" data-id="${esc(id)}" novalidate style="align-items:stretch">
-         <div class="f"><label for="i-newpin">New password or PIN (4–32 characters)</label>
-           <input id="i-newpin" data-bind="newpin" type="password" maxlength="32" autocomplete="new-password"></div>
+         <div class="f"><label for="i-newpin">New password or PIN (8–64 chars for admins, 4–64 for staff)</label>
+           <input id="i-newpin" data-bind="newpin" type="password" maxlength="64" autocomplete="new-password"></div>
          <div class="row">${btn('owner-pin-save', 'Save password', 'go', id)}${btn('close', 'Cancel', 'line')}</div>
        </form>`,
       'Reset password',
@@ -1304,13 +972,6 @@ const ACT = {
     await afterAdminRender('team');
     toast('Account deleted.');
   },
-  'owner-offline': async () => {
-    const offline = !(ownerTabData.team?.settings?.offline === true);
-    await api.adminSaveSettings({ offline });
-    await refreshPublicData();
-    await afterAdminRender('team');
-    toast(`Offline receipts ${offline ? 'allowed' : 'switched off'}.`);
-  },
   'owner-orders-csv': async () => {
     const csv = await api.adminOrdersCSV({
       status: state.adminFilter.ordersStatus,
@@ -1318,21 +979,12 @@ const ACT = {
     });
     download('perfectbite-orders.csv', csv, 'text/csv;charset=utf-8');
   },
-  'owner-leads-csv': async () => {
-    const csv = await api.adminLeadsCSV();
-    download('perfectbite-leads.csv', csv, 'text/csv;charset=utf-8');
-  },
   'owner-backup-json': async () => {
     const data = await api.adminBackupJSON();
     const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
     const stamp = new Date().toISOString().slice(0, 10);
     download(`perfectbite-backup-${stamp}.json`, text, 'application/json;charset=utf-8');
     toast('Backup downloaded.');
-  },
-  'owner-delete-lead': async (id) => {
-    await api.adminDeleteLead(Number(id));
-    await afterAdminRender('leads');
-    toast('Lead removed.');
   },
   'owner-orders-page': async (page) => {
     state.adminFilter.ordersPage = Number(page) || 1;
@@ -1343,41 +995,12 @@ const ACT = {
     await afterAdminRender('audit');
   },
   'owner-order-detail': async (id) => {
-    clearOwnerOrderDrafts();
     const detail = await api.adminOrderDetail(id);
     openDialog('mid', ownerOrderDetailDialog(detail), `Order ${id}`);
   },
-  'owner-reset-demo': () => ACT['demo-reset'](),
-
-  /* reviews moderation */
-  'review-approve': async (id) => {
-    await api.adminReviewModerate(id, 'approve');
-    await refreshPublicData();
-    await afterAdminRender('reviews');
-    toast('Published on the storefront.');
-  },
-  'review-hide': async (id) => {
-    await api.adminReviewModerate(id, 'hide');
-    await refreshPublicData();
-    await afterAdminRender('reviews');
-    toast('Hidden from the storefront.');
-  },
-  'review-delete': (id) => {
-    openDialog(
-      'mid',
-      `<h2 style="font-size:28px">Delete this review?</h2>
-       <p class="muted">It disappears for good. Hiding keeps the record instead.</p>
-       <form class="stack" data-form="reviewdelete" data-id="${esc(id)}" novalidate>
-         <div class="row"><button class="btn go">Delete it</button>
-         <button type="button" class="btn line" data-act="close">Cancel</button></div>
-       </form>`,
-    );
-  },
-
   'owner-receipt': (id) => {
     const existing = (ownerTabData.orders?.orders ?? []).find((o) => o.id === id);
     const prefill = existing?.claimed_receipt ?? '';
-    clearDrafts('or-receipt');
     if (prefill) state.drafts['or-receipt'] = prefill;
     openDialog(
       'mid',
@@ -1392,7 +1015,6 @@ const ACT = {
     );
   },
   'owner-dispatch': (id) => {
-    clearDrafts('or-rider-name', 'or-rider-phone');
     openDialog(
       'mid',
       `<h2 style="font-size:30px">Hand ${esc(id)} to a rider</h2>
@@ -1427,80 +1049,34 @@ function showBag() {
   openDialog('side', bagDialog(), 'Your bag');
 }
 
-function showSearch() {
-  openDialog(
-    'mid',
-    `<div class="row between"><h2 style="font-size:32px">Search</h2>
-       <button class="icon" data-act="close" aria-label="Close search">${icon('close')}</button></div>
-     <div class="f" style="margin-top:14px"><label for="q">Flavour or meat</label>
-       <input id="q" type="search" autocomplete="off" placeholder="cheese, chilli, pork…"></div>
-     <div id="results" aria-live="polite">${searchResults('')}</div>`,
-    'Search',
-  );
-  setTimeout(() => $('#q')?.focus(), 30);
-}
-
 function focusFirstError() {
   const first = Object.keys(state.errors)[0];
   if (first) document.getElementById(`i-${first}`)?.focus();
 }
 
 async function refreshTracker(id) {
-  const capability = access.get(id) ?? {};
   try {
-    const data = await api.getOrder(id, capability);
+    const data = await api.getOrder(id, access.get(id) ?? {});
     trackedOrder = data.order;
-    trackVerifiedPurchaseOnce(data.order);
+    if (data.mpesa) trackedMpesa = data.mpesa;
     if (currentRoute.name === 'track' && $('#main')) {
-      $('#main').innerHTML = trackerView(data.order, { token: capability.token });
+      $('#main').innerHTML = trackerView(data.order, { mpesa: data.mpesa });
     }
-  } catch (err) {
-    /* Polling retries, but never fail an explicit action silently. */
-    if (currentRoute.name === 'track') toast(err?.message ?? 'Could not refresh this order.');
+  } catch {
+    /* polling will retry */
   }
 }
 
 async function refreshKitchen() {
   const board = await api.staffBoard(0);
   rememberBoard(board);
-  renderStaffBoard(board);
-}
-
-async function submitReview(form) {
-  const id = form.dataset.id;
-  const body = val('r-body', '').trim();
-  state.errors = {};
-  if (!state.rating) {
-    state.errors['r-rating'] = 'Tap a star rating first.';
-    render();
-    return;
-  }
-  if (!body) {
-    state.errors['r-body'] = 'Add a line about your order.';
-    render();
-    focusFirstError();
-    return;
-  }
-  try {
-    await api.reviewOrder(id, access.get(id), { rating: state.rating, body });
-    state.reviewed = { ...(state.reviewed ?? {}), [id]: true };
-    state.rating = 0;
-    delete state.drafts['r-body'];
-    toast('Thank you. Your review is with the owner for approval.');
-    await refreshTracker(id);
-  } catch (err) {
-    state.errors = err.fields ?? { 'r-body': err.message };
-    render();
-    focusFirstError();
-  }
+  if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
 }
 
 /* -------------------------------------------------------------------------- */
 /* Forms                                                                      */
 /* -------------------------------------------------------------------------- */
 const FORM = {
-  review: submitReview,
-
   async payotp(form) {
     const id = form.dataset.id;
     const otp = val('pay-otp', '').trim();
@@ -1537,42 +1113,7 @@ const FORM = {
     }
   },
 
-  async marketing(form) {
-    form.querySelectorAll('button').forEach((b) => (b.disabled = true));
-    try {
-      await api.adminSaveSettings({
-        ga4Id: val('m-ga4_id', ''),
-        metaPixelId: val('m-meta_pixel_id', ''),
-        tiktokPixelId: val('m-tiktok_pixel_id', ''),
-        googleReviewUrl: val('m-google_maps_review_url', ''),
-        shareText: val('m-share_text', ''),
-      });
-      await refreshPublicData();
-      await afterAdminRender('settings');
-      toast('Marketing settings saved.');
-    } catch (err) {
-      form.querySelectorAll('button').forEach((b) => (b.disabled = false));
-      state.errors = err.fields ?? {};
-      reRenderOwner();
-      focusFirstError();
-      toast(err.message, 'err');
-    }
-  },
-
-  async reviewdelete(form) {
-    await api.adminReviewModerate(form.dataset.id, 'delete');
-    closeDialog();
-    await refreshPublicData();
-    await afterAdminRender('reviews');
-    toast('Deleted.');
-  },
-
   async order(form) {
-    if (bag.dropped()) {
-      toast('Remove the sold-out items from your bag first.', 'err');
-      render();
-      return;
-    }
     const { errors, customer, phone } = validateOrder();
     state.errors = Object.fromEntries(Object.entries(errors).map(([k, v]) => [k, v]));
     if (Object.keys(errors).length) {
@@ -1583,51 +1124,17 @@ const FORM = {
     const placeBtn = document.getElementById('placeOrder');
     if (placeBtn) placeBtn.disabled = true;
     form.querySelectorAll('button').forEach((b) => (b.disabled = true));
-    const signature = JSON.stringify([
-      bag.payload(),
-      state.coupon.code,
-      phone,
-      customer['c-area'],
-    ]);
-    if (!pendingOrderRequest || pendingOrderRequest.signature !== signature) {
-      pendingOrderRequest = {
-        signature,
-        id: `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
-      };
-    }
-    const requestId = pendingOrderRequest.id;
-    const expectedSubtotal = bag.subtotal();
-    const expectedDiscount = computeCouponDiscount(state.coupon, expectedSubtotal);
-    const expectedArea = (state.boot?.areas ?? []).find((a) => a.name === customer['c-area']);
-    const expectedTotal = Math.max(0, expectedSubtotal - expectedDiscount) + (expectedArea?.fee ?? 0);
-    const analyticsItems = bag.live().map((l) => {
-      const p = bag.product(l.id);
-      return { id: l.id, name: p?.name ?? l.id, price: p?.price ?? 0, qty: l.qty };
-    });
+    const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
     try {
       const res = await api.createOrder(orderPayload(customer, phone), requestId);
       const order = res.order;
-      pendingOrderRequest = null;
-      const priceChanged = Number(order.total) !== expectedTotal;
-      const couponDropped =
-        res.couponDropped === true ||
-        Boolean(state.coupon.code && expectedDiscount > 0 && Number(order.discount) === 0);
-      /* Track unpaid order placement ONLY — Purchase fires strictly after verified payment! */
-      trackEvent('OrderPlaced', {
-        transactionId: order.id,
-        value: order.total,
-        contentId: analyticsItems[0]?.id,
-        items: analyticsItems,
-      });
       access.grant(order.id, order.trackingToken, phone);
       state.lastOrder = order;
       if (customer['c-save'] !== false && customer['c-save'] !== 'false') {
         me.save({
           name: customer['c-name'],
           phone,
-          county: customer['c-county'],
-          constituency: customer['c-constituency'],
           area: customer['c-area'],
           street: customer['c-street'],
           landmark: customer['c-landmark'],
@@ -1637,29 +1144,15 @@ const FORM = {
         me.forget();
       }
       bag.clear();
-      state.coupon = { code: '', kind: 'pct', pct: 0, amount: 0, minSpend: 0, discount: 0 };
       Object.keys(state.drafts)
-        .filter((k) => k.startsWith('c-') || k.startsWith('note-') || k === 'coupon')
+        .filter((k) => k.startsWith('c-') || k.startsWith('note-'))
         .forEach((k) => (state.drafts[k] = ''));
       state.errors = {};
       go(`/track/${order.id}?t=${encodeURIComponent(order.trackingToken)}`);
-      if (priceChanged) {
-        toast(
-          `Prices changed while you were ordering. Order ${order.id} total is now ${ksh(order.total)}.`,
-          'err',
-        );
-      } else if (couponDropped) {
-        toast(
-          `That code is no longer available, so ${order.id} was placed without it. Total ${ksh(order.total)}.`,
-          'err',
-        );
-      } else {
-        toast('Order placed. You will receive a message if your order is confirmed.');
-      }
+      toast('Order placed. We’ll cook it fresh and ask for M-Pesa when it’s ready.');
     } catch (err) {
       if (placeBtn) placeBtn.disabled = false;
       form.querySelectorAll('button').forEach((b) => (b.disabled = false));
-      if (err?.status === 409) pendingOrderRequest = null;
       if (err instanceof ApiError && Object.keys(err.fields ?? {}).length) {
         state.errors = err.fields;
         render();
@@ -1695,59 +1188,6 @@ const FORM = {
     }
   },
 
-  async lead() {
-    const phone = val('lead').replace(/[\s\-().]/g, '');
-    if (!normalisePhone(phone)) {
-      state.errors = { lead: 'Enter a Kenyan number, like 07XX XXX XXX.' };
-      render();
-      focusFirstError();
-      return;
-    }
-    try {
-      const res = await api.lead(phone, val('lead-meat', ''));
-      delete state.drafts.lead;
-      state.errors = {};
-      toast(res.message ?? 'You’re on the list.');
-      render();
-    } catch (err) {
-      state.errors = err.fields ?? { lead: err.message };
-      render();
-    }
-  },
-
-  async coupon() {
-    const code = val('coupon');
-    if (!code) {
-      state.errors = { coupon: 'Enter a code.' };
-      render();
-      return;
-    }
-    try {
-      const res = await api.verifyCoupon(code, bag.payload());
-      if (!res.valid) {
-        state.coupon = { code: '', kind: 'pct', pct: 0, amount: 0, minSpend: 0, discount: 0 };
-        state.errors = { coupon: res.error };
-        render();
-        return;
-      }
-      state.coupon = {
-        code: res.code,
-        kind: res.kind ?? 'pct',
-        pct: res.pct ?? 0,
-        amount: res.amount ?? 0,
-        minSpend: res.minSpend ?? 0,
-        discount: res.discount ?? 0,
-      };
-      state.errors = {};
-      render();
-      const label = res.kind === 'fixed' ? `${ksh(res.amount)} off` : `${res.pct}% off`;
-      toast(`${res.code} applied: ${label}.`);
-    } catch (err) {
-      state.errors = err.fields ?? { coupon: err.message };
-      render();
-    }
-  },
-
   async login() {
     const username = val('auth-username');
     const password = val('auth-password');
@@ -1773,17 +1213,12 @@ const FORM = {
       if (res.role === 'admin') {
         state.owner = true;
         state.ownerName = res.user?.name ?? 'Administrator';
-        ownerTabData = {};
-        ownerTabSignatures.clear();
         staffSession = null;
         go('/admin/today');
         afterAdminRender('today');
         toast(`Signed in as ${res.user?.name ?? 'Administrator'}.`);
       } else {
         state.owner = false;
-        state.ownerName = null;
-        ownerTabData = {};
-        ownerTabSignatures.clear();
         staffSession = res.user;
         go('/staff');
         resetBoardClock();
@@ -1802,7 +1237,7 @@ const FORM = {
     setStaffQuery(q);
     const board = kitchenBoard();
     if (board) {
-      renderStaffBoard(board, { force: true });
+      $('#main').innerHTML = staffDashboardView(board);
       const input = $('#main [data-bind=staffQuery]');
       if (input) {
         input.focus();
@@ -1826,7 +1261,7 @@ const FORM = {
       toast(res.message ?? `Order ${id} updated.`);
       const board = await api.staffBoard(0);
       rememberBoard(board);
-      renderStaffBoard(board, { force: true });
+      if (currentRoute.name === 'kitchen') $('#main').innerHTML = staffDashboardView(board);
     } catch (err) {
       state.errors = err.fields ?? {};
       toast(err.message, 'err');
@@ -1846,7 +1281,7 @@ const FORM = {
       state.errors = {};
       closeDialog();
       toast(res.message ?? `Order ${id} updated.`);
-      await refreshOrderViews();
+      await afterAdminRender('orders');
     } catch (err) {
       state.errors = err.fields ?? {};
       toast(err.message, 'err');
@@ -1875,37 +1310,22 @@ const FORM = {
 
   async pricing(form) {
     const data = ownerTabData.pricing ?? {};
-    const readText = (key, fallback) => {
+    const read = (key, fallback) => {
       const el = form.querySelector(`[data-bind="${key}"]`);
-      return el ? String(el.value).trim() : String(fallback ?? '');
-    };
-    const readNum = (key, fallback) => {
-      const n = Number(readText(key, fallback));
+      const raw = el ? el.value : fallback;
+      const n = Number(raw);
       return Number.isFinite(n) ? n : fallback;
     };
     try {
       const res = await api.adminSavePricing({
         prices: (data.products ?? []).map((p) => ({
           id: p.id,
-          price: readNum(`price-${p.id}`, p.price),
+          price: read(`price-${p.id}`, p.price),
         })),
-        zones: (data.areas ?? []).map((a) => ({
+        fees: (data.areas ?? []).map((a) => ({
           id: a.id,
-          name: readText(`zone-name-${a.id}`, a.name),
-          kind: readText(`zone-kind-${a.id}`, a.kind),
-          fee: readNum(`zone-fee-${a.id}`, a.fee),
+          fee: read(`fee-${a.id}`, a.fee),
         })),
-        coupons: (data.coupons ?? []).map((c) => {
-          const kind = readText(`ck-${c.id}`, c.kind);
-          const value = readNum(`cv-${c.id}`, c.kind === 'pct' ? c.pct : c.amount);
-          return {
-            id: c.id,
-            kind,
-            pct: kind === 'pct' ? value : 0,
-            amount: kind === 'fixed' ? value : 0,
-            minSpend: readNum(`cm-${c.id}`, c.minSpend ?? 0),
-          };
-        }),
       });
       state.errors = {};
       await refreshPublicData();
@@ -1914,12 +1334,7 @@ const FORM = {
     } catch (err) {
       state.errors = err.fields ?? {};
       toast(err.message, 'err');
-      reRenderOwner();
-      const first = Object.keys(state.errors)[0] ?? '';
-      const match = first.match(/^(an|af|pp|nc)-(.+)$/);
-      const prefix = { an: 'zone-name', af: 'zone-fee', pp: 'price', nc: 'coupon-value' }[match?.[1]];
-      if (match && prefix) document.getElementById(`i-${prefix}-${match[2]}`)?.focus();
-      else focusFirstError();
+      focusFirstError();
     }
   },
 
@@ -1932,6 +1347,8 @@ const FORM = {
         mpesaAccount: val('k-account'),
         paystackPublicKey: val('k-pk'),
         mpesaInstructions: val('k-instructions'),
+        mpesaPochi: val('k-pochi'),
+        helpPhone: val('k-help'),
         offline,
       });
       state.errors = {};
@@ -1950,40 +1367,15 @@ const FORM = {
     try {
       await api.adminSaveSettings({
         expectedMinutes: Number(val('k-expected')),
-        overdueMinutes: Number(val('k-overdue')),
       });
       state.errors = {};
-      toast('Order timing saved.');
+      toast('Turnaround target saved.');
       await afterAdminRender('settings');
     } catch (err) {
       state.errors = err.fields ?? {};
       toast(err.message, 'err');
       reRenderOwner();
       focusFirstError();
-    }
-  },
-
-  async ownerpin() {
-    const currentPin = val('op-current');
-    const newPin = val('op-new');
-    const confirmPin = val('op-new2');
-    state.errors = {};
-    if (newPin !== confirmPin) {
-      state.errors['op-new2'] = 'New PIN entries must match.';
-      reRenderOwner();
-      focusFirstError();
-      return;
-    }
-    try {
-      await api.adminChangePin(currentPin, newPin, confirmPin);
-      ['op-current', 'op-new', 'op-new2'].forEach((k) => delete state.drafts[k]);
-      toast('Owner PIN rotated. Previous sessions were revoked.');
-      await afterAdminRender('settings');
-    } catch (err) {
-      state.errors = err.fields ?? { 'op-current': err.message };
-      reRenderOwner();
-      focusFirstError();
-      toast(err.message, 'err');
     }
   },
 
@@ -2026,18 +1418,13 @@ const FORM = {
     const existing = (ownerTabData.menu?.products ?? []).find((p) => p.id === id);
     try {
       await api.adminSaveProduct(id, {
-        name: val(`pn-${id}`),
-        short: val(`ps-${id}`),
-        price: Number(val(`pp-${id}`)),
-        description: val(`pd-${id}`),
-        meat: val(`pm-${id}`, existing?.meat ?? 'Pork'),
-        tone: val(`pt-${id}`, existing?.tone ?? '#5C1F1A'),
+        name: val(`pn-${id}`, existing?.name ?? ''),
+        short: val(`ps-${id}`, existing?.short ?? ''),
+        price: existing?.price,
+        description: val(`pd-${id}`, existing?.description ?? ''),
         position: Number(val(`po-${id}`, String(existing?.position ?? 0))),
         stock: existing?.stock === 1,
       });
-      ['pn', 'ps', 'pp', 'pd', 'pm', 'pt', 'po'].forEach((prefix) =>
-        delete state.drafts[`${prefix}-${id}`],
-      );
       state.errors = {};
       toast('Product saved.');
       await refreshPublicData();
@@ -2057,31 +1444,11 @@ const FORM = {
         short: val('np-short'),
         price: Number(val('np-price')),
         description: val('np-desc'),
-        meat: val('np-meat', 'Pork'),
-        tone: val('np-tone', '#5C1F1A'),
       });
-      ['np-name', 'np-short', 'np-price', 'np-desc', 'np-tone'].forEach(
-        (k) => delete state.drafts[k],
-      );
+      ['np-name', 'np-short', 'np-price', 'np-desc'].forEach((k) => delete state.drafts[k]);
       state.errors = {};
       toast('Product added.');
       await refreshPublicData();
-      await afterAdminRender('menu');
-    } catch (err) {
-      state.errors = err.fields ?? {};
-      toast(err.message, 'err');
-      reRenderOwner();
-      focusFirstError();
-    }
-  },
-
-  async videos() {
-    try {
-      await api.adminSaveSettings({
-        videos: { grill: val('v-grill'), pan: val('v-pan'), bake: val('v-bake') },
-      });
-      await refreshPublicData();
-      toast('Video links saved.');
       await afterAdminRender('menu');
     } catch (err) {
       state.errors = err.fields ?? {};
@@ -2096,36 +1463,9 @@ const FORM = {
       await api.adminCreateArea(val('na-name'), Number(val('na-fee')), val('na-kind', 'rider'));
       delete state.drafts['na-name'];
       delete state.drafts['na-fee'];
+      state.errors = {};
       await refreshPublicData();
       toast('Zone added.');
-      await afterAdminRender('pricing');
-    } catch (err) {
-      state.errors = err.fields ?? {};
-      toast(err.message, 'err');
-      reRenderOwner();
-      focusFirstError();
-    }
-  },
-
-  async newcoupon() {
-    try {
-      const kind = val('nc-kind', 'pct');
-      const numVal = Number(val('nc-pct'));
-      const minRaw = val('nc-min');
-      const maxRaw = val('nc-max');
-      const expRaw = val('nc-exp');
-      await api.adminCreateCoupon({
-        code: val('nc-code'),
-        kind,
-        pct: kind === 'pct' ? numVal : 0,
-        amount: kind === 'fixed' ? numVal : 0,
-        minSpend: minRaw ? Number(minRaw) : 0,
-        maxUses: maxRaw ? Number(maxRaw) : null,
-        expiresAt: expRaw || null,
-      });
-      ['nc-code', 'nc-pct', 'nc-min', 'nc-max', 'nc-exp'].forEach((k) => delete state.drafts[k]);
-      state.errors = {};
-      toast('Coupon created.');
       await afterAdminRender('pricing');
     } catch (err) {
       state.errors = err.fields ?? {};
@@ -2173,7 +1513,6 @@ const FORM = {
       await api.adminSaveSettings({
         whatsapp: val('k-whatsapp'),
         phone: val('k-phone'),
-        supportPhone: val('k-support-phone'),
         deliveryNote: val('k-delivery-note'),
       });
       state.errors = {};
@@ -2197,12 +1536,6 @@ const FORM = {
     await afterAdminRender('orders');
   },
 
-  async leadfilter() {
-    state.adminFilter.leadsQ = val('lf-q', '');
-    state.adminFilter.leadsMeat = val('lf-meat', '');
-    await afterAdminRender('leads');
-  },
-
   async auditfilter() {
     state.adminFilter.auditQ = val('af-q', '');
     state.adminFilter.auditPage = 1;
@@ -2214,7 +1547,6 @@ const FORM = {
     await api.adminOrderNote(id, val('on-note', ''));
     delete state.drafts['on-note'];
     toast('Note saved.');
-    clearOwnerOrderDrafts();
     const detail = await api.adminOrderDetail(id);
     openDialog('mid', ownerOrderDetailDialog(detail), `Order ${id}`);
   },
@@ -2248,7 +1580,8 @@ const FORM = {
       delete state.drafts['or-receipt'];
       closeDialog();
       toast('Payment recorded.');
-      await refreshOrderViews();
+      await afterAdminRender('orders');
+      await afterAdminRender('today');
     } catch (err) {
       toast(err.message, 'err');
     }
@@ -2266,7 +1599,7 @@ const FORM = {
       delete state.drafts['or-rider-phone'];
       closeDialog();
       toast('Handed to rider.');
-      await refreshOrderViews();
+      await afterAdminRender('orders');
     } catch (err) {
       toast(err.message, 'err');
     }
@@ -2304,16 +1637,12 @@ document.addEventListener('submit', (e) => {
   if (!form?.dataset?.form) return;
   e.preventDefault();
   const fn = FORM[form.dataset.form];
-  if (fn)
+  if (fn) {
     Promise.resolve(fn(form)).catch((err) => toast(err.message ?? 'Something went wrong.', 'err'));
+  }
 });
 
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'q') {
-    const results = $('#results');
-    if (results) results.innerHTML = searchResults(e.target.value);
-    return;
-  }
   const key = e.target.dataset.bind;
   if (!key) return;
   if (e.target.type === 'checkbox') state.drafts[key] = e.target.checked;
@@ -2334,10 +1663,6 @@ document.addEventListener('change', (e) => {
     return;
   }
   if (t.dataset.bind) state.drafts[t.dataset.bind] = t.type === 'checkbox' ? t.checked : t.value;
-  if (t.dataset.bind === 'c-county') {
-    state.drafts['c-constituency'] = '';
-    state.drafts['c-area'] = '';
-  }
   if (t.hasAttribute('data-rerender')) render();
 });
 
@@ -2348,8 +1673,9 @@ document.addEventListener('keydown', (e) => {
 async function readPhoto(input) {
   const file = input.files?.[0];
   if (!file) return;
-  if (file.size > 8_000_000)
+  if (file.size > 8_000_000) {
     return toast('That photo is too large. Use one under 8 MB.', 'err');
+  }
   const url = URL.createObjectURL(file);
   try {
     const dataUrl = await new Promise((resolve, reject) => {
@@ -2412,7 +1738,7 @@ window.addEventListener(
 );
 
 window.addEventListener('resize', () => {
-  if (currentRoute.name === 'home' || currentRoute.name === 'landing') placePlates();
+  if (currentRoute.name === 'home') placePlates();
 });
 
 on('bag', () => renderHeader(currentRoute));

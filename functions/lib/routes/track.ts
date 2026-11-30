@@ -1,5 +1,5 @@
 /**
- * Tracking, payment, review, and Paystack webhook endpoints.
+ * Live order tracking, M-Pesa payment, and Paystack webhook endpoints.
  *
  * Access to an order's detail requires EITHER:
  *   • the tracking token issued at creation (?t=… or x-tracking-token), or
@@ -17,7 +17,7 @@ import {
   assertSameOrigin,
   json,
 } from '../http';
-import { getSettings, normalizeOrderId, normalizePhone } from '../catalog';
+import { getSettings, normalizeOrderId, normalizePhone, resolveHelpPhone } from '../catalog';
 import { group, type Handler, type Ctx } from '../route';
 import {
   claimCustomerReceipt,
@@ -29,7 +29,7 @@ import {
   type Actor,
 } from '../orders';
 import { enforce, LIMITS } from '../ratelimit';
-import { isDemo, randomToken, requireOwner, requireStaff, safeEqual } from '../crypto';
+import { requireOwner, requireStaff, safeEqual } from '../crypto';
 import {
   orderIdFromEvent,
   stkLive,
@@ -41,10 +41,6 @@ import {
 } from '../paystack';
 import type { OrderRow } from '../types';
 
-/* -------------------------------------------------------------------------- */
-/* Access control                                                             */
-/* -------------------------------------------------------------------------- */
-
 interface Viewer {
   actor: Actor;
   canPay: boolean;
@@ -54,20 +50,16 @@ interface Viewer {
 async function resolveViewer(ctx: Ctx, order: OrderRow): Promise<Viewer | null> {
   const { env, url, request } = ctx;
 
-  // 1. Tracking token (the buyer's own browser — check first so an owner testing
-  //    their own order link in the same browser still gets customer capabilities).
   const token = url.searchParams.get('t') ?? request.headers.get('x-tracking-token') ?? '';
   if (token && order.tracking_token && safeEqual(token, order.tracking_token)) {
     return { actor: { type: 'customer', name: 'Customer' }, canPay: true, privileged: false };
   }
 
-  // 2. Order id + phone pair.
   const phone = normalizePhone(url.searchParams.get('phone'));
   if (phone && safeEqual(phone, order.customer_phone)) {
     return { actor: { type: 'customer', name: 'Customer' }, canPay: true, privileged: false };
   }
 
-  // 3. Active owner session (fingerprint-verified).
   try {
     const owner = await requireOwner(env, request);
     return { actor: { type: 'owner', name: owner.name }, canPay: false, privileged: true };
@@ -75,7 +67,6 @@ async function resolveViewer(ctx: Ctx, order: OrderRow): Promise<Viewer | null> 
     /* not owner */
   }
 
-  // 4. Active staff session (epoch-verified, read-only on tracker).
   try {
     const staff = await requireStaff(env, request);
     return { actor: { type: 'staff', name: staff.name }, canPay: false, privileged: true };
@@ -98,20 +89,26 @@ async function requireViewer(ctx: Ctx) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* GET /api/orders/:id?t=… | ?phone=…                                          */
+/* GET /api/orders/:id?t=… | ?phone=…                                         */
 /* -------------------------------------------------------------------------- */
 const getOrder: Handler = async (ctx) => {
   const { order, items, viewer } = await requireViewer(ctx);
-  const [reviewRow, settings] = await Promise.all([
-    ctx.env.DB.prepare('SELECT id, rating, approved FROM reviews WHERE order_id = ?')
-      .bind(order.id)
-      .first<{ id: number; rating: number; approved: number }>(),
-    getSettings(ctx.env),
-  ]);
-  const reviewed = Boolean(reviewRow);
+  const settings = await getSettings(ctx.env);
   const offlinePayments = settings.offline === '1';
-
-  const etag = `"${order.id}-${order.status}-${order.updated_at}-${reviewed ? 1 : 0}-${offlinePayments ? 1 : 0}"`;
+  const mpesa = {
+    till: settings.mpesa_till ?? '',
+    paybill: settings.mpesa_paybill ?? '',
+    account: settings.mpesa_account ?? '',
+    instructions: settings.mpesa_instructions ?? '',
+    pochi: settings.mpesa_pochi ?? '',
+    helpPhone: resolveHelpPhone(settings),
+  };
+  // Config values are normalised digits/phones (they are validated at write
+  // time); encode them anyway so the ETag is always a safe quoted string.
+  const cfgSig = encodeURIComponent(
+    [mpesa.till, mpesa.paybill, mpesa.pochi, mpesa.helpPhone, offlinePayments ? 1 : 0].join('|'),
+  );
+  const etag = `"${order.id}-${order.status}-${order.updated_at}-${cfgSig}"`;
   if (ctx.request.headers.get('if-none-match') === etag) {
     return new Response(null, { status: 304, headers: { etag, 'cache-control': 'no-store' } });
   }
@@ -119,16 +116,11 @@ const getOrder: Handler = async (ctx) => {
   return json(
     {
       ok: true,
-      order: { ...pub, reviewed },
-      reviewed,
+      order: pub,
       canPay: viewer.canPay,
       paystackLive: stkLive(ctx.env),
       offlinePayments,
-      mpesa: {
-        till: settings.mpesa_till ?? '',
-        paybill: settings.mpesa_paybill ?? '',
-        account: settings.mpesa_account ?? '',
-      },
+      mpesa,
       privileged: viewer.privileged,
     },
     { cacheSeconds: 0, headers: { etag } },
@@ -161,12 +153,9 @@ const lookup: Handler = async ({ request, env }) => {
   if (!found || !safeEqual(found.order.customer_phone, phone as string)) {
     throw notFound('No order matches that number and phone. Check both.');
   }
-  const reviewRow = await env.DB.prepare('SELECT id FROM reviews WHERE order_id = ?')
-    .bind(found.order.id)
-    .first<{ id: number }>();
   return ok(
     {
-      order: { ...publicOrder(found.order, found.items), reviewed: Boolean(reviewRow) },
+      order: publicOrder(found.order, found.items),
       trackingToken: found.order.tracking_token,
     },
     { cacheSeconds: 0 },
@@ -204,19 +193,8 @@ const pay: Handler = async (ctx) => {
   if (order.status !== 2) throw conflict('This pack is not waiting for payment.');
 
   if (!stkLive(ctx.env)) {
-    if (isDemo(ctx.env)) {
-      const sent = await recordPrompt(ctx.env, order.id, viewer.actor, ip);
-      return ok(
-        {
-          simulated: true,
-          promptsSent: sent,
-          message: 'Demo M-Pesa prompt sent to your phone.',
-        },
-        { cacheSeconds: 0 },
-      );
-    }
     throw conflict(
-      'Automated M-Pesa prompts are not switched on yet. Use manual M-Pesa instructions if shown, or message us on WhatsApp.',
+      'Automated M-Pesa prompts are not switched on yet. Use the Lipa na M-Pesa options shown on this page, or call the help line.',
     );
   }
 
@@ -236,7 +214,6 @@ const pay: Handler = async (ctx) => {
 
   await audit(ctx.env, viewer.actor, 'order.pay.prompt', order.id, charge.state, ip);
 
-  // If Paystack synchronously reported success, verify server-to-server immediately.
   if (charge.state === 'success' && charge.reference) {
     const verified = await verifyTransaction(ctx.env, charge.reference);
     if (
@@ -344,7 +321,10 @@ const payVerify: Handler = async (ctx) => {
   const { order, viewer } = await requireViewer(ctx);
   if (!viewer.canPay && !viewer.privileged) throw forbidden();
   if (order.status >= 3) {
-    return ok({ status: order.status, alreadyPaid: true, receipt: order.receipt }, { cacheSeconds: 0 });
+    return ok(
+      { status: order.status, alreadyPaid: true, receipt: order.receipt },
+      { cacheSeconds: 0 },
+    );
   }
   if (!stkLive(ctx.env)) throw conflict('Automated M-Pesa verification is not switched on.');
 
@@ -502,110 +482,6 @@ const webhook: Handler = async ({ request, env }) => {
   return json({ ok: true }, { cacheSeconds: 0 });
 };
 
-/* -------------------------------------------------------------------------- */
-/* POST /api/orders/:id/review  — verified-purchase review                     */
-/* -------------------------------------------------------------------------- */
-const review: Handler = async (ctx) => {
-  assertSameOrigin(ctx.request, ctx.env);
-  const ip = clientIp(ctx.request);
-  await enforce(
-    ctx.env,
-    `review:${ip}`,
-    LIMITS.review.limit,
-    LIMITS.review.window,
-    'Too many review attempts.',
-  );
-
-  const { order, viewer } = await requireViewer(ctx);
-  if (order.status !== 5) {
-    throw conflict('You can review this once your pack has been delivered.');
-  }
-  if (!viewer.canPay) {
-    throw forbidden('Only the customer who received this order can review it.');
-  }
-
-  const body = await readJson<{
-    rating?: number;
-    body?: string;
-    name?: string;
-    productId?: string;
-  }>(ctx.request);
-  const rating = Math.round(Number(body.rating));
-  const text = String(body.body ?? '')
-    .trim()
-    .slice(0, 400);
-  const name =
-    String(body.name ?? '')
-      .trim()
-      .slice(0, 40) || firstName(order.customer_name);
-
-  const fields: Record<string, string> = {};
-  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
-    fields['r-rating'] = 'Pick a rating from 1 to 5 stars.';
-  }
-  if (!text) fields['r-body'] = 'Add a line about your order.';
-  if (Object.keys(fields).length) throw badRequest('Check the highlighted fields.', fields);
-
-  const existing = await ctx.env.DB.prepare('SELECT id FROM reviews WHERE order_id = ?')
-    .bind(order.id)
-    .first<{ id: number }>();
-  if (existing) throw conflict('You have already reviewed this order. Thank you.');
-
-  // Validate productId if provided so reviews cannot reference nonexistent products
-  let productId = String(body.productId ?? '')
-    .trim()
-    .slice(0, 40);
-  if (productId) {
-    const prod = await ctx.env.DB.prepare('SELECT id FROM products WHERE id = ?')
-      .bind(productId)
-      .first<{ id: string }>();
-    if (!prod) productId = '';
-  }
-
-  try {
-    await ctx.env.DB.prepare(
-      `INSERT INTO reviews (order_id, product_id, name, rating, body, approved, created_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?)`,
-    )
-      .bind(order.id, productId, name, rating, text, Date.now())
-      .run();
-  } catch (e) {
-    if (String(e).includes('UNIQUE')) {
-      throw conflict('You have already reviewed this order. Thank you.');
-    }
-    throw e;
-  }
-
-  await audit(ctx.env, viewer.actor, 'review.submitted', order.id, `${rating}/5`, ip);
-  return ok({ submitted: true, pending: true }, { cacheSeconds: 0 });
-};
-
-const firstName = (full: string): string => {
-  const first = String(full ?? '').trim().split(/\s+/)[0] ?? '';
-  return first ? `${first.charAt(0).toUpperCase()}${first.slice(1)}` : 'A customer';
-};
-
-/* -------------------------------------------------------------------------- */
-/* POST /api/orders/:id/demo-approve — DEMO_MODE only, 404 in production      */
-/* -------------------------------------------------------------------------- */
-const demoApprove: Handler = async (ctx) => {
-  if (!isDemo(ctx.env)) throw notFound();
-  assertSameOrigin(ctx.request, ctx.env);
-  const ip = clientIp(ctx.request);
-  const { order, viewer } = await requireViewer(ctx);
-  if (!viewer.canPay) throw forbidden('Only the customer can approve this prompt.');
-  if (order.status !== 2) throw conflict('This pack is not waiting for payment.');
-  const receipt = `SIM${randomToken(4).toUpperCase()}`;
-  const paid = await markPaid(ctx.env, order.id, {
-    receipt,
-    source: 'demo',
-    actor: viewer.actor,
-    ip,
-    expectedTotal: order.total,
-  });
-  return ok({ status: paid.status, receipt: paid.receipt, simulated: true }, { cacheSeconds: 0 });
-};
-
 group('/api', [
   ['GET', '/orders/:id', getOrder],
   ['POST', '/orders/lookup', lookup],
@@ -613,9 +489,6 @@ group('/api', [
   ['POST', '/orders/:id/pay', pay],
   ['POST', '/orders/:id/pay/otp', payOtp],
   ['POST', '/orders/:id/pay/verify', payVerify],
-  ['POST', '/orders/:id/approve', demoApprove],
-  ['POST', '/orders/:id/demo-approve', demoApprove],
   ['POST', '/orders/:id/claim-receipt', claimReceipt],
-  ['POST', '/orders/:id/review', review],
   ['POST', '/webhooks/paystack', webhook],
 ]);

@@ -1,8 +1,18 @@
 /**
  * Owner panels. Pure functions of the payloads returned by `/api/admin/*`.
+ *
+ * Sections:
+ *   - Overview (`ownerToday`)
+ *   - Orders (`ownerOrders`, `ownerOrderDetailDialog`)
+ *   - Menu & stock (`ownerMenu`)
+ *   - Pricing & delivery (`ownerPricing`)
+ *   - Staff accounts (`ownerTeam`, `ownerStaffDialog`)
+ *   - M-Pesa (`ownerMpesa`)
+ *   - Audit log (`ownerAudit`)
+ *   - Settings (`ownerSettings`)
  */
 import { state, ksh, clock, since } from '../store.js';
-import { esc, icon, btn, field, chip, productImage } from '../ui.js';
+import { esc, icon, btn, field, productImage } from '../ui.js';
 
 const toggle = (act, arg, on, yes, no, label) =>
   `<button type="button" class="switch" data-act="${act}" data-arg="${esc(arg)}" aria-pressed="${on}" aria-label="${esc(
@@ -13,7 +23,7 @@ const fmtDate = (t) =>
   t ? new Date(t).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 
 /* -------------------------------------------------------------------------- */
-/* Today                                                                      */
+/* Overview                                                                   */
 /* -------------------------------------------------------------------------- */
 export function ownerToday(data = {}) {
   const s = data.stats ?? {
@@ -22,9 +32,10 @@ export function ownerToday(data = {}) {
     revenueWeek: 0,
     avgToReadyMin: 0,
     openOrders: 0,
-    leads: 0,
+    deliveredToday: 0,
   };
   const stuck = data.stuckOrders ?? [];
+  const expectedMinutes = data.expectedMinutes ?? 90;
   const max = Math.max(1, ...(data.estates ?? []).map((e) => e.count));
   const flavourMax = Math.max(1, ...(data.flavours ?? []).map((f) => f.packs));
 
@@ -32,7 +43,7 @@ export function ownerToday(data = {}) {
   ${
     stuck.length
       ? `<div class="err-block" role="alert" style="margin-bottom:20px">
-           <b>Attention: ${stuck.length} open order${stuck.length === 1 ? ' has' : 's have'} been waiting over 60 minutes</b>
+           <b>Attention: ${stuck.length} open order${stuck.length === 1 ? ' is' : 's are'} past the ${expectedMinutes}-minute target</b>
            <div class="row" style="margin-top:8px">
              ${stuck
                .slice(0, 5)
@@ -53,7 +64,7 @@ export function ownerToday(data = {}) {
       [ksh(s.revenueWeek), 'Net paid, last 7 days'],
       [`${s.avgToReadyMin} min`, 'Average order to ready'],
       [s.openOrders, 'Open orders'],
-      [s.leads, 'Launch alert sign-ups'],
+      [s.deliveredToday ?? 0, 'Delivered today'],
     ]
       .map(([a, b]) => `<div><b>${a}</b><span>${b}</span></div>`)
       .join('')}
@@ -104,8 +115,7 @@ export function ownerToday(data = {}) {
           .join('') || '<p class="muted">No open orders. Quiet kitchen.</p>'
       }
       <div class="row" style="margin-top:14px">
-        <a class="btn line sm" href="/admin/orders">All orders</a>
-        ${btn('owner-orders-csv', 'Export orders CSV', 'line sm')}
+        <a class="btn line sm" href="/admin/orders">Manage all orders →</a>
       </div>
     </section>
 
@@ -123,26 +133,7 @@ export function ownerToday(data = {}) {
             .join('') || '<p class="muted">Nothing logged yet.</p>'
         }
       </div>
-      <div style="margin-top:14px"><a class="btn line sm" href="/admin/audit">Full audit log</a></div>
-    </section>
-
-    <section class="panel" style="grid-column:1/-1">
-      <div class="row between">
-        <h2 style="margin:0">Recent launch alert leads</h2>
-        <div class="row">
-          <a class="btn line sm" href="/admin/leads">Manage leads</a>
-          ${btn('owner-leads-csv', 'Download leads CSV', 'line sm')}
-        </div>
-      </div>
-      ${
-        (data.leads ?? [])
-          .slice(0, 8)
-          .map(
-            (l) =>
-              `<div class="line-row"><span class="num">${esc(l.phone)}</span><span class="muted small">${esc(l.meat || '—')}</span><time class="muted small">${clock(l.created_at)}</time></div>`,
-          )
-          .join('') || '<p class="muted" style="margin-top:12px">No numbers yet. Sign-ups from the shop appear here.</p>'
-      }
+      <div style="margin-top:14px"><a class="btn line sm" href="/admin/audit">Full audit log →</a></div>
     </section>
   </div>`;
 }
@@ -194,7 +185,7 @@ export function ownerOrders(data = {}) {
       <form class="form-inline" data-form="orderfilter" novalidate style="margin-bottom:18px">
         ${field('of-q', 'Search', {
           value: flt.ordersQ ?? '',
-          hint: 'PB-1042, name, phone, area, receipt…',
+          hint: 'PB-1001, name, phone, area, receipt…',
         })}
         ${field('of-status', 'Status', {
           value: flt.ordersStatus ?? '',
@@ -300,7 +291,6 @@ export function ownerOrderDetailDialog(detail) {
       Placed ${fmtDate(raw.created_at)} ${clock(raw.created_at)} ·
       Customer: <b>${esc(raw.customer_name)}</b> (${esc(raw.customer_phone)}) ·
       Area: <b>${esc(raw.area)}</b>, ${esc(raw.street)}, ${esc(raw.landmark)}
-      ${raw.utm_source ? ` · Source: <b>${esc(raw.utm_source)}</b>` : ''}
     </p>
 
     <div class="panel">
@@ -309,7 +299,7 @@ export function ownerOrderDetailDialog(detail) {
         ${items.map((i) => `<li>${i.qty} × ${esc(i.name)} (${ksh(i.price)})${i.note ? ` — <em>${esc(i.note)}</em>` : ''}</li>`).join('')}
       </ul>
       <p class="small" style="margin-top:8px">
-        Subtotal ${ksh(raw.subtotal)}${raw.discount ? ` · Discount −${ksh(raw.discount)} (${esc(raw.coupon_code ?? '')})` : ''} · Delivery ${ksh(raw.fee)} ·
+        Subtotal ${ksh(raw.subtotal)} · Delivery ${ksh(raw.fee)} ·
         <b>Total ${ksh(raw.total)}</b>
       </p>
       ${raw.receipt ? `<p class="small">Locked receipt: <b>${esc(raw.receipt)}</b> (${esc(raw.payment_method ?? '')})</p>` : ''}
@@ -330,9 +320,10 @@ export function ownerOrderDetailDialog(detail) {
                    ['0', 'Pending'],
                    ['1', 'Accepted / Preparing'],
                    ['2', 'Ready — awaiting payment'],
-                   ...(raw.status === 3 ? [['3', 'Current: Payment confirmed']] : []),
-                   ...(raw.receipt ? [['4', 'Out for delivery'], ['5', 'Completed']] : []),
-                   ...(!raw.receipt ? [['cancelled', 'Cancelled (unpaid only)']] : []),
+                   ['3', 'Payment confirmed (M-Pesa / receipt only)'],
+                   ['4', 'Out for delivery'],
+                   ['5', 'Completed'],
+                   ['cancelled', 'Cancelled'],
                  ],
                })}
                ${field('ost-rider', 'Rider name (dispatch)', { value: raw.rider_name ?? '' })}
@@ -417,25 +408,26 @@ export function ownerOrderDetailDialog(detail) {
 /* -------------------------------------------------------------------------- */
 export function ownerMenu(data = {}) {
   const products = data.products ?? [];
-  const meats = data.meats ?? {};
-  const meatOrder = data.meatOrder ?? Object.keys(meats);
-  const videos = data.settings?.videos ?? state.boot?.settings?.videos ?? {};
 
   return `<div class="grid2">
     <section class="panel">
-      <h2>Products</h2>
-      <p class="muted small" style="margin-bottom:12px">Edit any field — short label, meat, tone, sort position and stock are all preserved.</p>
+      <div class="row between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
+        <h2 style="margin:0">Menu items (${products.length})</h2>
+        <a class="link small" href="/admin/pricing">Manage pack prices →</a>
+      </div>
+      <p class="muted small" style="margin-bottom:14px">Edit names, descriptions, photos, sort order and daily availability. Pack prices are managed in <a class="link" href="/admin/pricing">Pricing &amp; delivery</a>.</p>
       ${products
         .map(
           (p) => `<form class="edit" data-form="product" data-id="${esc(p.id)}" novalidate>
             ${productImage(p.img, '', 'width="84" height="84"')}
             <div class="stack" style="align-items:stretch">
+              <div class="row between" style="flex-wrap:wrap;gap:8px">
+                <span class="badge">${ksh(p.price)} · 800 g</span>
+                <a class="link small" href="/admin/pricing">Change price →</a>
+              </div>
               <div class="form-grid">
                 ${field(`pn-${p.id}`, 'Full name', { value: p.name })}
                 ${field(`ps-${p.id}`, 'Short label', { value: p.short })}
-                ${field(`pp-${p.id}`, 'Price in KSh', { type: 'number', value: p.price, attrs: 'min="1" step="1"' })}
-                ${field(`pm-${p.id}`, 'Meat category', { value: p.meat, options: meatOrder })}
-                ${field(`pt-${p.id}`, 'Hero tone hex', { value: p.tone || '#5C1F1A', attrs: 'maxlength="7"' })}
                 ${field(`po-${p.id}`, 'Sort position', { type: 'number', value: p.position ?? 0, attrs: 'min="0" step="1"' })}
               </div>
               ${field(`pd-${p.id}`, 'Description', { value: p.description, area: true })}
@@ -452,55 +444,125 @@ export function ownerMenu(data = {}) {
     </section>
 
     <div class="stack" style="align-items:stretch">
-      <section class="panel">
-        <h2>Meat categories</h2>
-        <p class="muted small" style="margin-bottom:10px">A flavour only sells when its meat category is live.</p>
-        ${meatOrder
-          .map(
-            (m) =>
-              `<div class="line-row"><span>${esc(m)}</span>${toggle('owner-meat', m, meats[m], 'Live', 'Coming soon', m)}</div>`,
-          )
-          .join('')}
-      </section>
-
       <form class="panel stack" data-form="newproduct" novalidate style="align-items:stretch">
         <h2>Add a product</h2>
         <div class="form-grid">
           ${field('np-name', 'Full name')}
           ${field('np-short', 'Short label', { hint: 'e.g. Garlic Herb' })}
-          ${field('np-meat', 'Meat', { options: meatOrder })}
-          ${field('np-price', 'Price in KSh', { type: 'number', attrs: 'min="1"' })}
-          ${field('np-tone', 'Hero tone hex', { value: '#5C1F1A', attrs: 'maxlength="7"' })}
+          ${field('np-price', 'Starting price in KSh', { type: 'number', attrs: 'min="1" step="1"' })}
         </div>
         ${field('np-desc', 'Description', { area: true })}
         <button class="btn go sm">Add product</button>
         <p class="muted small">Upload its photo right after saving. Uses a default pack photo until replaced.</p>
-      </form>
-
-      <form class="panel stack" data-form="videos" novalidate style="align-items:stretch">
-        <h2>Cooking videos</h2>
-        <p class="muted small">Supports YouTube, Vimeo, or TikTok clip links (embedded within strict CSP).</p>
-        ${[
-          ['grill', 'Grill'],
-          ['pan', 'Pan-fry'],
-          ['bake', 'Bake'],
-        ]
-          .map(([k, t]) =>
-            field(`v-${k}`, `${t} clip link`, {
-              type: 'url',
-              value: videos[k] ?? '',
-              hint: 'https://www.tiktok.com/@perfectbite00/video/…',
-            }),
-          )
-          .join('')}
-        <button class="btn go sm">Save video links</button>
       </form>
     </div>
   </div>`;
 }
 
 /* -------------------------------------------------------------------------- */
-/* Staff                                                                      */
+/* Pricing & delivery — single control surface for prices and zones           */
+/* -------------------------------------------------------------------------- */
+export function ownerPricing(data = {}) {
+  const products = data.products ?? [];
+  const areas = data.areas ?? [];
+  const tokens = data.tokens ?? {};
+  const rider = areas.filter((a) => a.kind !== 'pickup');
+  const pickup = areas.filter((a) => a.kind === 'pickup');
+
+  const feeRow = (a) => `<div class="price-row">
+      <span>
+        <b>${esc(a.name)}</b>
+        <small class="muted">${a.kind === 'pickup' ? 'Pickup Mtaani point' : 'Nairobi rider zone'}${
+          a.active === 0 ? ' · paused' : ''
+        }</small>
+      </span>
+      <span class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-end">
+        <span class="price-input">
+          <span class="muted small">KSh</span>
+          <input type="number" inputmode="numeric" min="0" step="1" data-bind="fee-${a.id}" value="${Number(a.fee)}" aria-label="${esc(a.name)} delivery fee">
+        </span>
+        ${toggle('owner-area-active', String(a.id), a.active !== 0, 'Active', 'Paused', a.name)}
+        ${btn('owner-delete-area', 'Remove', 'line sm', String(a.id), areas.length < 2 ? 'disabled' : '')}
+      </span>
+    </div>`;
+
+  return `<div class="dash-section">
+    <section class="panel">
+      <div class="row between" style="flex-wrap:wrap;gap:10px;margin-bottom:6px">
+        <div>
+          <h2 style="margin:0">Pricing &amp; delivery</h2>
+          <p class="muted small">One save updates the menu, delivery fees, checkout and every new order. Orders already placed keep the prices recorded when they were placed.</p>
+        </div>
+        <span class="badge ok">Live source · ${esc(data.source ?? 'D1')}</span>
+      </div>
+      <div class="kv-grid">
+        <div><span>Menu range</span><b>${tokens.priceFrom ? `${esc(tokens.priceFrom)}${tokens.priceTo && tokens.priceTo !== tokens.priceFrom ? ` – ${esc(tokens.priceTo)}` : ''}` : '—'}</b></div>
+        <div><span>Delivery from</span><b>${esc(tokens.deliveryFrom ?? '—')}</b></div>
+        <div><span>Delivery up to</span><b>${esc(tokens.deliveryTo || '—')}</b></div>
+        <div><span>Pickup Mtaani</span><b>${esc(tokens.pickupFee || '—')}</b></div>
+      </div>
+    </section>
+
+    <form data-form="pricing" novalidate class="dash-section">
+      <section class="panel">
+        <div class="row between" style="margin-bottom:6px">
+          <h2 style="margin:0">Pack prices</h2>
+          <a class="link small" href="/admin/menu">Descriptions, photos &amp; stock →</a>
+        </div>
+        <p class="muted small">The exact <code>products.price</code> charged at checkout. Changing a price here updates the storefront immediately.</p>
+        ${
+          products
+            .map(
+              (p) => `<div class="price-row">
+                <span>
+                  <b>${esc(p.name)}</b>
+                  <small class="muted">${esc(p.short)} · ${p.stock === 1 ? 'In stock' : 'Sold out'}</small>
+                </span>
+                <span class="price-input">
+                  <span class="muted small">KSh</span>
+                  <input type="number" inputmode="numeric" min="1" step="1" data-bind="price-${esc(p.id)}" value="${Number(p.price)}" aria-label="${esc(p.name)} price">
+                </span>
+              </div>`,
+            )
+            .join('') || '<p class="muted">No products yet.</p>'
+        }
+      </section>
+
+      <section class="panel">
+        <h2 style="margin:0 0 6px">Delivery &amp; Pickup Mtaani fees (${areas.length})</h2>
+        <p class="muted small">Each active zone appears in the checkout dropdown with the fee entered here.</p>
+        ${rider.map(feeRow).join('') || '<p class="muted">No delivery zones.</p>'}
+        ${pickup.length ? `<h3 class="price-sub">Pickup Mtaani</h3>${pickup.map(feeRow).join('')}` : ''}
+      </section>
+
+      <div class="pricing-save">
+        <div>
+          <b>Save all prices &amp; fees</b>
+          <p class="muted small">Validated on the server, written in one transaction and logged in the audit trail.</p>
+        </div>
+        <button class="btn go">Save pricing</button>
+      </div>
+    </form>
+
+    <form class="panel stack" data-form="newarea" novalidate style="align-items:stretch">
+      <h2 style="margin:0">Add a delivery zone or Pickup Mtaani point</h2>
+      <div class="form-grid">
+        ${field('na-name', 'Estate or Pickup point name', { hint: 'e.g. Ridgeways' })}
+        ${field('na-fee', 'Fee in KSh', { type: 'number', attrs: 'min="0" step="1"' })}
+        ${field('na-kind', 'Zone type', {
+          options: [
+            ['rider', 'Doorstep rider delivery'],
+            ['pickup', 'Pickup Mtaani point'],
+          ],
+        })}
+      </div>
+      <div><button class="btn line sm">Add zone</button></div>
+    </form>
+  </div>`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Staff & Administrator accounts                                             */
 /* -------------------------------------------------------------------------- */
 export function ownerTeam(staffData) {
   const accounts = staffData?.staff ?? [];
@@ -548,7 +610,7 @@ export function ownerTeam(staffData) {
         <span class="badge">${team.length} order desk</span>
       </div>
       <p class="muted small">Order desk access only: view orders, open full details, update statuses. No menu, no staff management, no M-Pesa credentials — enforced by the API.</p>
-      ${team.map(row).join('') || '<p class="muted">No staff accounts yet. Create one on the right.</p>'}
+      ${team.map(row).join('') || '<p class="muted">No staff accounts yet. Create one below.</p>'}
     </section>
 
     <form class="panel stack" data-form="newstaff" novalidate style="align-items:stretch">
@@ -560,8 +622,8 @@ export function ownerTeam(staffData) {
       })}
       ${field('ns-password', 'Password or PIN', {
         type: 'password',
-        hint: 'At least 4 characters',
-        attrs: 'autocomplete="new-password" maxlength="32"',
+        hint: 'Staff: 4–64 chars · Administrator: 8–64 chars',
+        attrs: 'autocomplete="new-password" maxlength="64"',
       })}
       ${field('ns-role', 'Account type', {
         options: [
@@ -572,257 +634,6 @@ export function ownerTeam(staffData) {
       <button class="btn go sm">Create account</button>
       <p class="muted small">Stored only as a salted SHA-256 hash. Disabling, resetting or deleting an account ends its open sessions immediately.</p>
     </form>
-  </div>`;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Pricing — every monetary value in one place                                */
-/* -------------------------------------------------------------------------- */
-export function ownerPricing(data = {}) {
-  const products = data.products ?? [];
-  const areas = data.areas ?? [];
-  const coupons = data.coupons ?? [];
-  const tokens = data.tokens ?? {};
-  const rider = areas.filter((a) => a.kind !== 'pickup');
-  const pickup = areas.filter((a) => a.kind === 'pickup');
-
-  const priceRow = (p) => `<div class="price-row">
-      <span>
-        <b>${esc(p.name)}</b>
-        <small class="muted">${esc(p.short)} · ${p.stock === 1 ? 'In stock' : 'Sold out'}${p.meat ? ` · ${esc(p.meat)}` : ''}</small>
-      </span>
-      <span class="price-input">
-        <span class="muted small">KSh</span>
-        <input id="i-price-${esc(p.id)}" type="number" inputmode="numeric" min="1" step="1" data-bind="price-${esc(p.id)}" value="${Number(p.price)}" aria-label="${esc(p.name)} price">
-      </span>
-    </div>`;
-
-  const zoneRow = (a) => `<div class="price-row price-zone">
-      <span class="zone-name">
-        <input id="i-zone-name-${a.id}" data-bind="zone-name-${a.id}" value="${esc(a.name)}" aria-label="${esc(a.name)} zone name" maxlength="60">
-        <select id="i-zone-kind-${a.id}" data-bind="zone-kind-${a.id}" aria-label="${esc(a.name)} zone type">
-          <option value="rider" ${a.kind !== 'pickup' ? 'selected' : ''}>Delivery estate</option>
-          <option value="pickup" ${a.kind === 'pickup' ? 'selected' : ''}>Pickup point</option>
-        </select>
-      </span>
-      <span class="row" style="gap:8px">
-        <span class="price-input">
-          <span class="muted small">KSh</span>
-          <input id="i-zone-fee-${a.id}" type="number" inputmode="numeric" min="0" step="1" data-bind="zone-fee-${a.id}" value="${Number(a.fee)}" aria-label="${esc(a.name)} fee">
-        </span>
-        ${btn('owner-delete-area', 'Remove', 'line sm', a.id, areas.length < 2 ? 'disabled' : '')}
-      </span>
-    </div>`;
-
-  const couponRow = (c) => `<div class="price-row">
-      <span>
-        <b>${esc(c.code)}</b>
-        <small class="muted">${c.active === 1 ? 'Active' : 'Paused'}${c.maxUses ? ` · ${c.uses ?? 0}/${c.maxUses} uses` : ''}${c.expiresAt ? ` · expires ${fmtDate(c.expiresAt)}` : ''}</small>
-      </span>
-      <span class="coupon-inputs">
-        <select id="i-coupon-kind-${c.id}" data-bind="ck-${c.id}" aria-label="${esc(c.code)} discount type">
-          <option value="pct" ${c.kind === 'pct' ? 'selected' : ''}>% off</option>
-          <option value="fixed" ${c.kind === 'fixed' ? 'selected' : ''}>KSh off</option>
-        </select>
-        <input id="i-coupon-value-${c.id}" type="number" min="1" step="1" data-bind="cv-${c.id}" value="${Number(c.kind === 'pct' ? c.pct : c.amount)}" aria-label="${esc(c.code)} discount value">
-        <span class="muted small">min</span>
-        <input id="i-coupon-min-${c.id}" type="number" min="0" step="1" data-bind="cm-${c.id}" value="${Number(c.minSpend ?? 0)}" aria-label="${esc(c.code)} minimum spend">
-        ${btn('owner-coupon', c.active === 1 ? 'Pause' : 'Activate', 'line sm', c.id)}
-        ${btn('owner-delete-coupon', 'Delete', 'line sm', c.id)}
-      </span>
-    </div>`;
-
-  return `<div class="dash-section">
-    <section class="panel">
-      <div class="row between" style="flex-wrap:wrap;gap:10px;margin-bottom:6px">
-        <div>
-          <h2 style="margin:0">Pricing</h2>
-          <p class="muted small">The one place for every amount the shop charges. One save updates the storefront, checkout and every new order. Orders already placed keep the prices and fee recorded when they were placed.</p>
-        </div>
-        <span class="badge ok">Live source · ${esc(data.source ?? 'D1')}</span>
-      </div>
-      <div class="kv-grid">
-        <div><span>Menu range</span><b>${tokens.priceFrom ? `${esc(tokens.priceFrom)}${tokens.priceTo && tokens.priceTo !== tokens.priceFrom ? ` – ${esc(tokens.priceTo)}` : ''}` : '—'}</b></div>
-        <div><span>Delivery from</span><b>${esc(tokens.deliveryFrom ?? '—')}</b></div>
-        <div><span>Delivery up to</span><b>${esc(tokens.deliveryTo || '—')}</b></div>
-        <div><span>Pickup</span><b>${esc(tokens.pickupFee || '—')}</b></div>
-      </div>
-    </section>
-
-    <form data-form="pricing" novalidate class="dash-section">
-      <section class="panel">
-        <div class="row between" style="margin-bottom:6px;flex-wrap:wrap;gap:8px">
-          <h2 style="margin:0">Menu prices</h2>
-          <a class="link small" href="/admin/menu">Create a product, edit descriptions &amp; photos →</a>
-        </div>
-        <p class="muted small">The same <code>products.price</code> the server charges at checkout. A new product's price is set when you create it in the menu.</p>
-        ${products.map(priceRow).join('') || '<p class="muted">No products yet. Create one in the menu.</p>'}
-      </section>
-
-      <section class="panel">
-        <h2>Delivery &amp; pickup fees</h2>
-        <p class="muted small">Each zone's fee is the amount the server charges at checkout for that estate or pickup point. Rename a zone, change its type or remove it here — there is no second fee control anywhere else.</p>
-        ${rider.map(zoneRow).join('') || '<p class="muted">No delivery zones. Add one below.</p>'}
-        ${pickup.length ? `<h3 class="price-sub">Pickup</h3>${pickup.map(zoneRow).join('')}` : ''}
-      </section>
-
-      <section class="panel">
-        <div class="row between" style="margin-bottom:6px;flex-wrap:wrap;gap:8px">
-          <h2 style="margin:0">Discount codes</h2>
-          <span class="muted small">${coupons.length ? 'Value and minimum spend are charged by the server.' : 'No codes yet.'}</span>
-        </div>
-        ${coupons.map(couponRow).join('') || '<p class="muted">No discount codes. Create one below.</p>'}
-      </section>
-
-      <div class="pricing-save">
-        <div>
-          <b>Save all pricing</b>
-          <p class="muted small">Validated on the server, written in one transaction and logged in the audit trail.</p>
-        </div>
-        <button class="btn go">Save pricing</button>
-      </div>
-    </form>
-
-    <div class="grid2">
-      <section class="panel">
-        <h2>Add a delivery zone or pickup point</h2>
-        <p class="muted small">It appears at checkout as soon as it is created.</p>
-        <form class="stack" data-form="newarea" novalidate style="align-items:stretch">
-          <div class="form-grid">
-            ${field('na-name', 'Zone or pickup point name')}
-            ${field('na-fee', 'Fee in KSh', { type: 'number', attrs: 'min="0" step="1"' })}
-            ${field('na-kind', 'Type', {
-              options: [
-                ['rider', 'Delivery estate'],
-                ['pickup', 'Pickup point'],
-              ],
-            })}
-          </div>
-          <button class="btn go sm">Add zone</button>
-        </form>
-      </section>
-
-      <section class="panel">
-        <h2>Create a discount code</h2>
-        <p class="muted small">Percentage or fixed-KSh, with an optional minimum spend, use limit and expiry.</p>
-        <form class="stack" data-form="newcoupon" novalidate style="align-items:stretch">
-          <div class="form-grid">
-            ${field('nc-code', 'Code', { attrs: 'maxlength="20" autocapitalize="characters"' })}
-            ${field('nc-kind', 'Discount type', {
-              value: state.drafts['nc-kind'] ?? 'pct',
-              options: [
-                ['pct', 'Percentage (%)'],
-                ['fixed', 'Fixed amount (KSh)'],
-              ],
-              attrs: 'data-rerender',
-            })}
-            ${field(
-              'nc-pct',
-              (state.drafts['nc-kind'] ?? 'pct') === 'fixed' ? 'Fixed discount (KSh)' : 'Percent off (1–90%)',
-              {
-                type: 'number',
-                attrs:
-                  (state.drafts['nc-kind'] ?? 'pct') === 'fixed'
-                    ? 'min="10" max="100000"'
-                    : 'min="1" max="90"',
-              },
-            )}
-            ${field('nc-min', 'Minimum subtotal (KSh, optional)', { type: 'number', attrs: 'min="0"' })}
-            ${field('nc-max', 'Maximum uses (optional)', { type: 'number', attrs: 'min="1"' })}
-            ${field('nc-exp', 'Expires on (optional)', { type: 'date' })}
-          </div>
-          <button class="btn go sm">Create coupon</button>
-        </form>
-      </section>
-    </div>
-  </div>`;
-}
-
-/* -------------------------------------------------------------------------- */
-/* M-Pesa                                                                     */
-/* -------------------------------------------------------------------------- */
-export function ownerMpesa(data = {}) {
-  const st = data.status ?? {};
-  const paystack = data.paystack ?? {};
-  const stateCls = st.state === 'active' ? 'ok' : st.state === 'manual' ? 'warn' : 'bad';
-  const stateLabel =
-    st.state === 'active' ? 'M-Pesa active' : st.state === 'manual' ? 'Manual M-Pesa' : 'Awaiting setup';
-
-  return `<div class="dash-section">
-    <section class="panel">
-      <div class="row between">
-        <div>
-          <h2 style="margin:0">M-Pesa status</h2>
-          <p class="muted small">${esc(st.label ?? '')}</p>
-        </div>
-        <span class="badge ${stateCls}">${stateLabel}</span>
-      </div>
-      <div class="kv-grid">
-        <div><span>Automated STK push</span><b>${st.stkLive ? `On · ${esc(st.mode)} mode` : 'Not configured'}</b></div>
-        <div><span>Till</span><b>${data.till ? esc(data.till) : '—'}</b></div>
-        <div><span>Paybill</span><b>${data.paybill ? esc(data.paybill) : '—'}</b></div>
-        <div><span>Account</span><b>${data.account ? esc(data.account) : '—'}</b></div>
-        <div><span>Manual receipts</span><b>${data.offline ? 'Allowed' : 'Off'}</b></div>
-        <div><span>Public key</span><b>${paystack.publicKeyConfigured ? 'Saved' : '—'}</b></div>
-      </div>
-      <p class="note-block">${esc(data.nextStep ?? '')}</p>
-      <div class="row">
-        <button type="button" class="btn line sm" data-act="owner-mpesa-test">Run connection check</button>
-      </div>
-    </section>
-
-    <form class="panel stack" data-form="mpesa" novalidate style="align-items:stretch">
-      <h2>M-Pesa payment settings</h2>
-      <div class="form-grid">
-        ${field('k-till', 'Till number (Buy Goods)', {
-          value: data.till ?? '',
-          hint: 'e.g. 5432100',
-          attrs: 'inputmode="numeric" maxlength="20"',
-        })}
-        ${field('k-paybill', 'Paybill number', {
-          value: data.paybill ?? '',
-          hint: 'e.g. 247247',
-          attrs: 'inputmode="numeric" maxlength="20"',
-        })}
-        ${field('k-account', 'Paybill account / reference', {
-          value: data.account ?? '',
-          hint: 'e.g. your shop number',
-          attrs: 'maxlength="40"',
-        })}
-        ${field('k-pk', 'Paystack public key (optional)', {
-          value: data.publicKey ?? '',
-          hint: 'pk_live_… or pk_test_…',
-          attrs: 'autocapitalize="none" spellcheck="false" maxlength="120"',
-        })}
-        ${field('k-instructions', 'Payment instructions shown to customers', {
-          value: data.instructions ?? '',
-          area: true,
-          cls: 'full',
-          hint: 'e.g. Pay to Till 5432100 and send the code on WhatsApp',
-          attrs: 'maxlength="400"',
-        })}
-      </div>
-      <label class="check"><input type="checkbox" data-bind="k-offline" ${data.offline ? 'checked' : ''} data-check="offline"> Allow staff to record verified M-Pesa receipts</label>
-      <div class="row">
-        <button class="btn go sm">Save M-Pesa settings</button>
-        <span class="muted small">Till, Paybill and instructions are stored in D1. They are never exposed to staff or customers.</span>
-      </div>
-    </form>
-
-    <section class="panel">
-      <h2>Automated STK push</h2>
-      <p class="small">
-        Customers can pay straight from the order tracker. That needs the
-        <b>Paystack secret key</b>, which is a deployment secret — it is never
-        stored in the database and never leaves the server.
-      </p>
-      <ol class="steps">
-        <li>Cloudflare Pages → your project → <b>Settings → Environment variables</b>: add <code>PAYSTACK_SECRET_KEY</code> (production + preview), or add it to <code>.dev.vars</code> locally.</li>
-        <li>Paystack dashboard → <b>Settings → API Keys &amp; Webhooks</b>: set the webhook URL to <code>${esc(paystack.webhookUrl ?? '/api/webhooks/paystack')}</code>.</li>
-        <li>Redeploy. This page will flip to <b>M-Pesa active</b> automatically.</li>
-      </ol>
-      <p class="muted small">Secret detected on this deployment: <b>${paystack.secretInEnv ? 'yes' : 'no'}</b>. Webhook URL: <code>${esc(paystack.webhookUrl ?? '')}</code>.</p>
-    </section>
   </div>`;
 }
 
@@ -854,93 +665,106 @@ export function ownerStaffDialog(account) {
     </form>
   </div>`;
 }
-/* -------------------------------------------------------------------------- */
-/* Reviews                                                                    */
-/* -------------------------------------------------------------------------- */
-export function ownerReviews(data = {}) {
-  const reviews = data?.reviews ?? [];
-  const pending = reviews.filter((r) => !r.approved);
-  const live = reviews.filter((r) => r.approved);
 
-  const row = (r) => `<article class="panel review-row ${r.approved ? 'is-live' : 'is-pending'}">
-    <div class="review-head">
-      <p class="stars" aria-label="${r.rating} of 5">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</p>
-      <span class="chip ${r.approved ? 'ok' : ''}">${r.approved ? 'Live on the site' : 'Waiting for you'}</span>
-    </div>
-    <blockquote><p>${esc(r.body)}</p></blockquote>
-    <p class="muted small">${esc(r.name || r.customer_name || 'A customer')} · order ${esc(r.order_id)}${
-      r.area ? ` · ${esc(r.area)}` : ''
-    } · ${clock(r.created_at)}</p>
-    <div class="row">
-      ${
-        r.approved
-          ? btn('review-hide', 'Hide from the site', 'line sm', String(r.id))
-          : btn('review-approve', 'Approve and publish', 'go sm', String(r.id))
-      }
-      ${btn('review-delete', 'Delete', 'line sm', String(r.id))}
-    </div>
-  </article>`;
+/* -------------------------------------------------------------------------- */
+/* M-Pesa                                                                     */
+/* -------------------------------------------------------------------------- */
+export function ownerMpesa(data = {}) {
+  const st = data.status ?? {};
+  const paystack = data.paystack ?? {};
+  const stateCls = st.state === 'active' ? 'ok' : st.state === 'manual' ? 'warn' : 'bad';
+  const stateLabel =
+    st.state === 'active' ? 'M-Pesa active' : st.state === 'manual' ? 'Manual M-Pesa' : 'Awaiting setup';
 
-  return `<div class="stack" style="gap:20px;align-items:stretch">
-    <section class="panel stack">
-      <div class="row between" style="width:100%">
-        <h2 style="margin:0">Reviews</h2>
-        <span class="chip ${pending.length ? '' : 'ok'}">${pending.length} waiting · ${live.length} live</span>
+  return `<div class="dash-section">
+    <section class="panel">
+      <div class="row between">
+        <div>
+          <h2 style="margin:0">M-Pesa status</h2>
+          <p class="muted small">${esc(st.label ?? '')}</p>
+        </div>
+        <span class="badge ${stateCls}">${stateLabel}</span>
       </div>
-      <p class="muted small">
-        Only a customer holding a delivered order can leave a review, and only one per order.
-        Approved reviews feed the home page and structured JSON-LD rating.
-      </p>
+      <div class="kv-grid">
+        <div><span>Automated STK push</span><b>${st.stkLive ? `On · ${esc(st.mode)} mode` : 'Not configured'}</b></div>
+        <div><span>Pochi la Biashara</span><b>${data.pochi ? esc(data.pochi) : '—'}</b></div>
+        <div><span>Till</span><b>${data.till ? esc(data.till) : '—'}</b></div>
+        <div><span>Paybill</span><b>${data.paybill ? esc(data.paybill) : '—'}</b></div>
+        <div><span>Account</span><b>${data.account ? esc(data.account) : '—'}</b></div>
+        <div><span>Help line</span><b>${data.helpPhone ? esc(data.helpPhone) : '— (falls back to storefront phone)'}</b></div>
+        <div><span>Manual receipts</span><b>${data.offline ? 'Allowed' : 'Off'}</b></div>
+        <div><span>Public key</span><b>${paystack.publicKeyConfigured ? 'Saved' : '—'}</b></div>
+      </div>
+      <p class="note-block">${esc(data.nextStep ?? '')}</p>
+      <div class="row">
+        <button type="button" class="btn line sm" data-act="owner-mpesa-test">Run connection check</button>
+      </div>
     </section>
 
-    ${pending.length ? `<section class="stack" style="align-items:stretch"><h3>Waiting for approval</h3>${pending.map(row).join('')}</section>` : ''}
-    ${live.length ? `<section class="stack" style="align-items:stretch"><h3>Live on the site</h3>${live.map(row).join('')}</section>` : ''}
-    ${!reviews.length ? '<p class="muted">No reviews yet. Customers are invited to review once their order is delivered.</p>' : ''}
-  </div>`;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Leads                                                                      */
-/* -------------------------------------------------------------------------- */
-export function ownerLeads(data = {}) {
-  const leads = data.leads ?? [];
-  const flt = state.adminFilter;
-  const meatOpts = [
-    ['', 'All meats'],
-    ...['Beef', 'Chicken', 'Goat', 'Lamb', 'Any'].map((m) => [m, m]),
-  ];
-
-  return `<section class="panel">
-    <div class="row between" style="margin-bottom:14px">
-      <div>
-        <h2 style="margin:0">Launch alert leads (${leads.length})</h2>
-        <p class="muted small">Customers waiting for new meat launches.</p>
+    <form class="panel stack" data-form="mpesa" novalidate style="align-items:stretch">
+      <h2>Lipa na M-Pesa (shown to customers)</h2>
+      <p class="small">These options appear on the order tracker the moment the M-Pesa prompt fails or is skipped. If the customer pays this way, they paste the M-Pesa confirmation code on the tracker, and it shows up here as a claim for you to verify against your M-Pesa messages before releasing the pack.</p>
+      <div class="form-grid">
+        ${field('k-pochi', 'Pochi la Biashara number', {
+          type: 'tel',
+          value: data.pochi ?? '',
+          hint: '07XX XXX XXX — customers choose “Pochi la Biashara” in Lipa na M-Pesa',
+          attrs: 'inputmode="tel" maxlength="15"',
+        })}
+        ${field('k-till', 'Till number (Buy Goods)', {
+          value: data.till ?? '',
+          hint: 'e.g. 5432100',
+          attrs: 'inputmode="numeric" maxlength="20"',
+        })}
+        ${field('k-paybill', 'Paybill number', {
+          value: data.paybill ?? '',
+          hint: 'e.g. 247247',
+          attrs: 'inputmode="numeric" maxlength="20"',
+        })}
+        ${field('k-account', 'Paybill account / reference', {
+          value: data.account ?? '',
+          hint: 'e.g. Perfect Bite',
+          attrs: 'maxlength="40"',
+        })}
+        ${field('k-help', 'Help line for delayed M-Pesa confirmations', {
+          type: 'tel',
+          value: data.helpPhone ?? '',
+          hint: 'Shown to customers waiting for the M-Pesa SMS — e.g. 07XX XXX XXX. Blank = storefront phone / WhatsApp',
+          attrs: 'inputmode="tel" maxlength="15"',
+          cls: 'full',
+        })}
+        ${field('k-pk', 'Paystack public key (optional)', {
+          value: data.publicKey ?? '',
+          hint: 'pk_live_… or pk_test_…',
+          attrs: 'autocapitalize="none" spellcheck="false" maxlength="120"',
+        })}
+        ${field('k-instructions', 'Extra payment instructions (optional)', {
+          value: data.instructions ?? '',
+          area: true,
+          cls: 'full',
+          hint: 'e.g. Include your order number (PB-…) in the M-Pesa message, or “Pay exact amount”',
+          attrs: 'maxlength="400"',
+        })}
       </div>
-      ${btn('owner-leads-csv', 'Export leads CSV', 'line sm')}
-    </div>
-
-    <form class="form-inline" data-form="leadfilter" novalidate style="margin-bottom:16px">
-      ${field('lf-q', 'Search phone', { value: flt.leadsQ ?? '', hint: '07…' })}
-      ${field('lf-meat', 'Meat', { value: flt.leadsMeat ?? '', options: meatOpts })}
-      <button class="btn go sm">Filter</button>
+      <label class="check"><input type="checkbox" data-bind="k-offline" ${data.offline ? 'checked' : ''} data-check="offline"> Allow staff to record verified M-Pesa receipts</label>
+      <div class="row">
+        <button class="btn go sm">Save M-Pesa settings</button>
+      </div>
     </form>
 
-    <div>
-      ${
-        leads
-          .map(
-            (l) => `<div class="line-row">
-              <span><b class="num">${esc(l.phone)}</b> · <span class="chip">${esc(l.meat || 'Any')}</span></span>
-              <span class="row">
-                <time class="muted small">${fmtDate(l.created_at)} ${clock(l.created_at)}</time>
-                ${btn('owner-delete-lead', 'Remove', 'line sm', String(l.id))}
-              </span>
-            </div>`,
-          )
-          .join('') || '<p class="muted">No matching leads.</p>'
-      }
-    </div>
-  </section>`;
+    <section class="panel">
+      <h2>Automated STK push</h2>
+      <p class="small">
+        Customers can pay straight from the order tracker when <code>PAYSTACK_SECRET_KEY</code> is configured as a Cloudflare Pages secret. It is never stored in the database and never leaves the server.
+      </p>
+      <ol class="steps">
+        <li>Cloudflare Pages → <b>Settings → Environment variables</b>: add <code>PAYSTACK_SECRET_KEY</code> (or set it in <code>.dev.vars</code> locally).</li>
+        <li>Paystack dashboard → <b>Settings → API Keys &amp; Webhooks</b>: set the webhook URL to <code>${esc(paystack.webhookUrl ?? '/api/webhooks/paystack')}</code>.</li>
+        <li>Redeploy. This page will switch to <b>M-Pesa active</b> automatically.</li>
+      </ol>
+      <p class="muted small">Secret detected on this deployment: <b>${paystack.secretInEnv ? 'yes' : 'no'}</b>.</p>
+    </section>
+  </div>`;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -957,7 +781,7 @@ export function ownerAudit(data = {}) {
     <form class="form-inline" data-form="auditfilter" novalidate style="margin-bottom:16px">
       ${field('af-q', 'Search actor, action, order # or detail', {
         value: flt.auditQ ?? '',
-        hint: 'PB-1042, order.paid, staff:Cook A…',
+        hint: 'PB-1001, order.paid, staff…',
       })}
       <button class="btn go sm">Search</button>
     </form>
@@ -1012,101 +836,47 @@ export function ownerSettings(settings = {}, data = {}) {
           hint: '07XX XXX XXX',
           attrs: 'inputmode="tel"',
         })}
-        ${field('k-support-phone', 'Get Help contact number', {
-          type: 'tel',
-          value: settings.supportPhone ?? state.boot?.settings?.supportPhone ?? '',
-          hint: 'Shown on Get Help, tracking and Contact',
-          attrs: 'inputmode="tel"',
-        })}
       </div>
-      <p class="muted small">The Get Help number is the one customers see when they tap help from an order. Leave it blank and the site shows an honest “not configured yet” message instead of a dead link.</p>
       ${field('k-delivery-note', 'Footer delivery note', {
         value: settings.deliveryNote ?? state.boot?.settings?.deliveryNote ?? '',
         attrs: 'maxlength="180"',
       })}
       <button class="btn go sm">Save contact details</button>
-      <p class="muted small">M-Pesa Till, Paybill and payment instructions now live in the
+      <p class="muted small">Pochi la Biashara, Till, Paybill, the customer help line and payment instructions live in the
         <a class="link" href="/admin/mpesa">M-Pesa</a> section.</p>
     </form>
 
     <form class="panel stack" data-form="deliverytimes" novalidate style="align-items:stretch">
-      <h2>Order timing &amp; overdue</h2>
-      <p class="muted small">Every new order gets an expected time from these minutes. Orders past it are highlighted as overdue on the staff and admin dashboards.</p>
-      <div class="form-grid">
-        ${field('k-expected', 'Expected turnaround (minutes)', {
-          type: 'number',
-          value: settings.expectedMinutes ?? 90,
-          attrs: 'min="15" max="1440" step="5"',
-        })}
-        ${field('k-overdue', 'Overdue alert after (minutes)', {
-          type: 'number',
-          value: settings.overdueMinutes ?? 60,
-          attrs: 'min="15" max="1440" step="5"',
-        })}
-      </div>
-      <button class="btn go sm">Save timing</button>
-    </form>
-
-    <div class="stack" style="align-items:stretch">
-      <section class="panel stack" style="align-items:stretch">
-        <h2>Administrator security</h2>
-        <p class="muted small">You are signed in as <b>${esc(state.ownerName ?? 'Administrator')}</b>. Change your own password from
-          <a class="link" href="/admin/team">Staff accounts → Reset password</a>. Disabling an account or resetting its password ends its sessions immediately.</p>
-        <p class="muted small err">If you have not changed the default <code>admin</code> / <code>0000</code> password yet, reset it now — the default is published in the README.</p>
-        <div class="row">
-          <span class="badge ${setup.sessionSecretConfigured ? 'ok' : 'bad'}">Session secret ${setup.sessionSecretConfigured ? 'set' : 'missing'}</span>
-          <span class="badge">Env: ${esc(setup.environment ?? 'production')}</span>
-          <span class="badge ${live ? 'ok' : 'warn'}">${live ? `Paystack ${esc(setup.paystackMode ?? 'live')}` : 'Paystack not configured'}</span>
-        </div>
-      </section>
-
-      <section class="panel stack" style="align-items:stretch">
-        <h2>Operational readiness &amp; backups</h2>
-        <p class="muted small">Download a sanitized JSON snapshot of products, areas, coupons, settings, orders, reviews, leads and audit history (secrets and password hashes are never exported).</p>
-        <div class="row" style="flex-wrap:wrap">
-          ${btn('owner-backup-json', 'Download D1 backup (JSON)', 'line sm')}
-          ${btn('owner-orders-csv', 'Export orders CSV', 'line sm')}
-          ${btn('owner-leads-csv', 'Export leads CSV', 'line sm')}
-        </div>
-        ${data?.stats ? `<p class="muted small">Open orders right now: <b>${data.stats.openOrders}</b></p>` : ''}
-      </section>
-    </div>
-
-    <form class="panel stack" data-form="marketing" novalidate style="grid-column:1/-1;align-items:stretch">
-      <h2>Analytics, pixels &amp; referral copy</h2>
-      <p class="muted small">Optional. Unpaid checkout submissions fire <code>order_placed</code>; <code>purchase</code> fires only once payment is verified.</p>
-      <div class="form-grid">
-        ${field('m-ga4_id', 'Google Analytics 4', { value: settings.ga4Id ?? '', hint: 'G-XXXXXXXXXX' })}
-        ${field('m-meta_pixel_id', 'Meta pixel', { value: settings.metaPixelId ?? '', hint: '15–16 digits from Events Manager' })}
-        ${field('m-tiktok_pixel_id', 'TikTok pixel', { value: settings.tiktokPixelId ?? '', hint: 'From TikTok Events Manager' })}
-        ${field('m-google_maps_review_url', 'Google review link', {
-          value: settings.googleReviewUrl ?? '',
-          hint: 'Shown after a delivered order',
-          attrs: 'inputmode="url" placeholder="https://g.page/r/…"',
-        })}
-      </div>
-      ${field('m-share_text', 'WhatsApp referral pitch', {
-        value: settings.shareText ?? '',
-        area: true,
-        hint: 'Pre-filled message when customers tap Share on WhatsApp',
-        attrs: 'maxlength="280"',
+      <h2>Order turnaround target</h2>
+      <p class="muted small">Every new order gets an expected completion time based on this target. Open orders past this target are highlighted as overdue on both the staff order desk and the owner overview.</p>
+      ${field('k-expected', 'Expected turnaround (minutes)', {
+        type: 'number',
+        value: settings.expectedMinutes ?? 90,
+        attrs: 'min="15" max="1440" step="5"',
       })}
-      <div class="row">
-        <button class="btn go sm">Save marketing settings</button>
-        <a class="link small" href="/merchant-feed.xml" target="_blank" rel="noopener">Merchant feed</a>
-        <a class="link small" href="/sitemap.xml" target="_blank" rel="noopener">Sitemap</a>
-        <a class="link small" href="/robots.txt" target="_blank" rel="noopener">robots.txt</a>
-      </div>
+      <button class="btn go sm">Save turnaround target</button>
     </form>
 
-    ${
-      state.boot?.demoMode
-        ? `<section class="panel stack" style="grid-column:1/-1;align-items:flex-start">
-            <h2>Pitch preview controls</h2>
-            <p class="muted small">Visible only because <code>DEMO_MODE=true</code> in this pitch environment. Production deployments disable this completely.</p>
-            ${btn('owner-reset-demo', 'Reset demo data', 'line')}
-          </section>`
-        : ''
-    }
+    <section class="panel stack" style="align-items:stretch">
+      <h2>Administrator security</h2>
+      <p class="muted small">You are signed in as <b>${esc(state.ownerName ?? 'Administrator')}</b>. Change your own password from
+        <a class="link" href="/admin/team">Staff accounts → Reset password</a>. Disabling an account or resetting its password ends its sessions immediately.</p>
+      <div class="row">
+        <span class="badge ${setup.sessionSecretConfigured ? 'ok' : 'bad'}">Session secret ${setup.sessionSecretConfigured ? 'set' : 'missing'}</span>
+        <span class="badge">Env: ${esc(setup.environment ?? 'production')}</span>
+        <span class="badge ${live ? 'ok' : 'warn'}">${live ? `Paystack ${esc(setup.paystackMode ?? 'live')}` : 'Paystack not configured'}</span>
+      </div>
+    </section>
+
+    <section class="panel stack" style="align-items:stretch">
+      <h2>Database backup</h2>
+      <p class="muted small">Download a sanitized JSON snapshot of products, delivery zones, accounts, settings, orders and audit history (secrets and password hashes are never exported).</p>
+      <div class="row">
+        ${btn('owner-backup-json', 'Download D1 backup (JSON)', 'line sm')}
+      </div>
+      ${data?.stats ? `<p class="muted small">Open orders right now: <b>${data.stats.openOrders}</b></p>` : ''}
+    </section>
   </div>`;
 }
+
+export { icon };

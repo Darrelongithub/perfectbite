@@ -34,6 +34,7 @@ export interface MpesaStatus {
   mode: 'live' | 'test' | 'unconfigured';
   tillConfigured: boolean;
   paybillConfigured: boolean;
+  pochiConfigured: boolean;
   offlineEnabled: boolean;
 }
 
@@ -50,16 +51,26 @@ export function mpesaStatus(
   const mode = paystackMode(env);
   const tillConfigured = Boolean((settings.mpesa_till ?? '').trim());
   const paybillConfigured = Boolean((settings.mpesa_paybill ?? '').trim());
+  const pochiConfigured = Boolean((settings.mpesa_pochi ?? '').trim());
   const offlineEnabled = settings.offline === '1';
-  const manual = tillConfigured || paybillConfigured || offlineEnabled;
+  const manual = tillConfigured || paybillConfigured || pochiConfigured || offlineEnabled;
   const state: MpesaState = live ? 'active' : manual ? 'manual' : 'awaiting';
   const label =
     state === 'active'
       ? `Active — automated M-Pesa STK push (${mode} mode)`
       : state === 'manual'
-        ? 'Manual M-Pesa configured — awaiting Paystack secret for automated STK'
-        : 'Awaiting setup — add Till/Paybill below and set the Paystack secret';
-  return { state, label, stkLive: live, mode, tillConfigured, paybillConfigured, offlineEnabled };
+        ? 'Manual M-Pesa configured (Lipa na M-Pesa) — awaiting Paystack secret for automated STK'
+        : 'Awaiting setup — add Pochi la Biashara, Till or Paybill below and set the Paystack secret';
+  return {
+    state,
+    label,
+    stkLive: live,
+    mode,
+    tillConfigured,
+    paybillConfigured,
+    pochiConfigured,
+    offlineEnabled,
+  };
 }
 
 /** E.164 for Paystack: 0712… → +254712… */

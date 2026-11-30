@@ -1,23 +1,19 @@
 /**
  * /track — manual lookup by order number + phone, and /track/:id — the live
  * tracker. Polls every 4s while status < 5 and not cancelled, pauses when the
- * tab is hidden, and resumes (with an immediate refresh) on focus.
+ * tab is hidden, and resumes on focus.
  */
 import { state, ksh, clock, STATUS, access } from '../store.js';
-import { esc, icon, btn, field } from '../ui.js';
-import { paymentFromBoot, paymentTokens } from '../pricing.js';
-import { shareUrl } from '../track-analytics.js';
+import { esc, btn, field } from '../ui.js';
 
 let pollTimer = null;
 let pollOrderId = null;
-let pollGeneration = 0;
 let failures = 0;
 const POLL_MS = 4000;
 const POLL_MAX_MS = 60000;
 let resumeHandlers = null;
 
 export function stopPolling() {
-  pollGeneration += 1;
   if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
   pollOrderId = null;
@@ -39,17 +35,12 @@ export function trackLookupView(hint = '') {
     ${hint ? `<p class="err-block" role="alert">${esc(hint)}</p>` : ''}
     <form class="form-grid" data-form="lookup" novalidate style="max-width:760px;align-items:end">
       ${field('t-phone', 'Phone number', { type: 'tel', hint: '07XX XXX XXX', attrs: 'autocomplete="tel" inputmode="tel"' })}
-      ${field('t-id', 'Order number', { value: state.lookupId ?? '', hint: 'PB-1042' })}
+      ${field('t-id', 'Order number', { value: state.lookupId ?? '', hint: 'PB-1001' })}
       <div class="full row">
         <button class="btn go">Track order</button>
         <a class="link" href="/order">See all packs</a>
       </div>
     </form>
-    ${
-      state.boot?.demoMode
-        ? `<p class="muted small" style="margin-top:18px">Pitch preview: try order <b>PB-1042</b> with phone <b>0700000042</b>.</p>`
-        : ''
-    }
     ${
       recent.length
         ? `<section style="margin-top:44px"><h2 style="font-size:26px;margin-bottom:12px">Orders from this phone</h2>
@@ -66,29 +57,101 @@ export function trackLookupView(hint = '') {
   </div>`;
 }
 
-function manualMpesaBlock(order, capability) {
-  const mpesa = state.boot?.settings?.mpesa ?? {};
-  const hasManual = Boolean(mpesa.till || mpesa.paybill);
-  if (!hasManual && !order.claimedReceipt && state.boot?.paystackLive) return '';
+function fmtKePhone(p) {
+  const s = String(p ?? '').trim();
+  const m = s.match(/^(\d{4})(\d{3})(\d{3})$/);
+  return m ? `${m[1]} ${m[2]} ${m[3]}` : s;
+}
 
-  const instructions = mpesa.till
-    ? `<p class="small">Pay <b>${ksh(order.total)}</b> to M-Pesa Buy Goods Till <b>${esc(mpesa.till)}</b>, then paste your M-Pesa confirmation code below.</p>`
-    : mpesa.paybill
-      ? `<p class="small">Pay <b>${ksh(order.total)}</b> to Paybill <b>${esc(mpesa.paybill)}</b>, Account <b>${esc(mpesa.account || order.id)}</b>, then paste your M-Pesa confirmation code below.</p>`
-      : `<p class="small">The kitchen will contact you on the number you ordered with to arrange M-Pesa payment. If you have already paid, paste your M-Pesa confirmation code below so it can be verified.</p>`;
+/** tel: and wa.me ready forms of a normalised 07XXXXXXXX Kenyan number. */
+function keLinks(p) {
+  const digits = String(p ?? '').replace(/\D/g, '').replace(/^254/, '0').replace(/^\+?/, '');
+  const local = digits.startsWith('0') ? digits : `0${digits}`;
+  return { dial: `+254${local.slice(1)}`, wa: `254${local.slice(1)}`, pretty: fmtKePhone(local) };
+}
+
+/** The M-Pesa config the server sends with the order poll, with a boot-payload fallback. */
+function resolveMpesa(mpesa) {
+  const s = state.boot?.settings ?? {};
+  return {
+    till: mpesa?.till ?? s.mpesaTill ?? '',
+    paybill: mpesa?.paybill ?? s.mpesaPaybill ?? '',
+    account: mpesa?.account ?? s.mpesaAccount ?? '',
+    instructions: mpesa?.instructions ?? s.mpesaInstructions ?? '',
+    pochi: mpesa?.pochi ?? s.mpesaPochi ?? '',
+    helpPhone: mpesa?.helpPhone ?? s.helpPhone ?? s.phone ?? '',
+  };
+}
+
+/**
+ * "Please wait for your M-Pesa message to be confirmed…" — shown while the
+ * prompt is pending and after a manual code is submitted. Points the customer
+ * at the help line the owner set in /admin/mpesa (falling back to WhatsApp/
+ * call support) when the confirmation takes too long.
+ */
+function waitingNote(mpesa) {
+  const help = mpesa.helpPhone ? keLinks(mpesa.helpPhone) : null;
+  const action = help
+    ? `please contact the help line — <a class="link" href="tel:${esc(help.dial)}">${esc(help.pretty)}</a> or <a class="link" target="_blank" rel="noopener" href="https://wa.me/${esc(help.wa)}">WhatsApp</a>.`
+    : 'please use the “Get help” option below to reach us.';
+  return `<p class="small pay-wait">Please wait for your M-Pesa message to be confirmed. If the delay has been too much, ${action}</p>`;
+}
+
+/** The Lipa na M-Pesa fallback options the admin configured (Pochi la Biashara, Till, Paybill). */
+function lipaOptionsList(mpesa, order) {
+  const rows = [];
+  if (mpesa.pochi) {
+    rows.push(
+      `<li><b>Lipa na M-Pesa → Pochi la Biashara</b><br>Go to M-Pesa → Lipa na M-Pesa → Pochi la Biashara, enter <b>${esc(
+        fmtKePhone(mpesa.pochi),
+      )}</b> and amount <b>${ksh(order.total)}</b>.</li>`,
+    );
+  }
+  if (mpesa.till) {
+    rows.push(
+      `<li><b>Lipa na M-Pesa → Buy Goods and Services</b><br>Till number <b>${esc(mpesa.till)}</b>, amount <b>${ksh(
+        order.total,
+      )}</b>.</li>`,
+    );
+  }
+  if (mpesa.paybill) {
+    rows.push(
+      `<li><b>Lipa na M-Pesa → Pay Bill</b><br>Business number <b>${esc(mpesa.paybill)}</b>, account <b>${esc(
+        mpesa.account || order.id,
+      )}</b>, amount <b>${ksh(order.total)}</b>.</li>`,
+    );
+  }
+  if (!rows.length) return '';
+  return `<ul class="lipa-list" style="margin:8px 0 4px;padding-left:20px;display:grid;gap:8px">${rows.join('')}</ul>`;
+}
+
+function manualMpesaBlock(order, capability, mpesa) {
+  const hasManual = Boolean(mpesa.pochi || mpesa.till || mpesa.paybill);
+  if (!hasManual && !order.claimedReceipt && state.boot?.paystackLive) return '';
 
   if (order.claimedReceipt) {
     return `<div class="pay-state">
       <b>M-Pesa code submitted: ${esc(order.claimedReceipt)}</b>
-      <p class="small">The kitchen has your code and is verifying it before handing your pack to a rider.</p>
+      ${waitingNote(mpesa)}
+      <p class="small">The kitchen has your code and is verifying it against the M-Pesa message before handing your pack to a rider.</p>
+      ${mpesa.instructions ? `<p class="small muted">${esc(mpesa.instructions)}</p>` : ''}
     </div>`;
   }
   if (!capability) return '';
 
+  const options = lipaOptionsList(mpesa, order);
+  const custom = mpesa.instructions ? `<p class="small muted">${esc(mpesa.instructions)}</p>` : '';
+
   return `<div class="pay-state">
-    <b>${hasManual ? 'Pay manually via M-Pesa' : 'Payment is arranged with the kitchen'}</b>
-    ${instructions}
-    ${mpesa.instructions ? `<p class="small muted">${esc(mpesa.instructions)}</p>` : ''}
+    <b>${hasManual ? 'Prompt not working? Pay with Lipa na M-Pesa' : 'Paid via M-Pesa already?'}</b>
+    ${options}
+    ${custom}
+    ${hasManual ? waitingNote(mpesa) : ''}
+    ${
+      hasManual
+        ? `<p class="small">Once you have paid, paste your 10-character M-Pesa confirmation code below so the kitchen can verify and release your pack.</p>`
+        : `<p class="small">Already paid by M-Pesa? Paste your 10-character M-Pesa confirmation code below so the kitchen can verify and lock it to your order.</p>`
+    }
     <form class="stack" data-form="claimreceipt" data-id="${esc(order.id)}" novalidate style="align-items:stretch;width:100%">
       ${field('claim-receipt', 'M-Pesa confirmation code', {
         hint: 'e.g. SFK4X9QW12',
@@ -105,6 +168,7 @@ export function trackerView(order, opts = {}) {
   const cancelled = Boolean(order.cancelled);
   const capability = access.get(order.id) ?? (opts.token ? { token: opts.token } : null);
   const promptSent = order.promptsSent > 0;
+  const mpesa = resolveMpesa(opts.mpesa);
 
   let action = '';
 
@@ -120,11 +184,7 @@ export function trackerView(order, opts = {}) {
       <a class="btn line sm" href="/order">Place a new order</a>
     </div>`;
   } else if (s === 0 || s === 1) {
-    const payCopy = paymentTokens(paymentFromBoot(state.boot));
-    action = `<div class="pay-state" role="status">
-      <b>You will receive a message if your order is confirmed.</b>
-      <p class="small">Your order is with the kitchen. ${esc(payCopy.paymentPromise)}</p>
-    </div>`;
+    action = `<p class="muted">We’ll send the M-Pesa prompt the moment your pack is ready. Nothing to do for now.</p>`;
   } else if (s === 2) {
     const label = `${promptSent ? 'Resend' : 'Send'} M-Pesa prompt (${ksh(order.total)})`;
     if (state.boot?.paystackLive) {
@@ -146,32 +206,17 @@ export function trackerView(order, opts = {}) {
               ? `<div class="pay-state pending"><div class="row"><span class="spinner" aria-hidden="true"></span>
                    <b>Waiting for M-Pesa</b></div>
                  <p class="small">A prompt for <b>${ksh(order.total)}</b> was sent to ${esc(order.customer.phone)}. Enter your M-Pesa PIN to pay. If the popup timed out or you cancelled it, nothing was charged — send it again.</p>
+                 ${waitingNote(mpesa)}
                  <div class="row">
                    ${btn('pay-verify', 'I have paid — check now', 'go sm', order.id)}
                    ${btn('pay', 'Resend prompt', 'line sm', order.id)}
                  </div></div>`
               : ''
         }
-        ${manualMpesaBlock(order, capability)}`;
-    } else if (state.boot?.demoMode) {
-      action = `
-        <button class="btn go wide" data-act="pay" data-arg="${esc(order.id)}" ${capability ? '' : 'disabled'}>${label}</button>
-        ${
-          promptSent
-            ? `<p role="status">Prompt sent to ${esc(order.customer.phone)}. Check your phone.
-                 Didn’t get the popup? Send it again above.</p>
-               <div class="demo-box">
-                 <b>Demo only: play the phone’s part</b>
-                 <p class="small">Paystack keys are not set, so this M-Pesa prompt is simulated. In production this is a real STK push.</p>
-                 <div class="row">
-                   ${btn('approve', 'Approve M-Pesa (Demo)', 'line sm', order.id)}
-                   ${btn('timeout', 'Prompt times out', 'line sm', order.id)}
-                 </div>
-               </div>`
-            : ''
-        }`;
+        ${manualMpesaBlock(order, capability, mpesa)}`;
     } else {
-      action = manualMpesaBlock(order, capability) ||
+      action =
+        manualMpesaBlock(order, capability, mpesa) ||
         `<p class="small">Your pack is weighed and ready (${ksh(order.total)}). Contact us below to complete M-Pesa payment and dispatch your rider.</p>`;
     }
   } else if (s === 3) {
@@ -183,18 +228,14 @@ export function trackerView(order, opts = {}) {
     ${order.rider?.phone ? `<a class="btn go" href="tel:${esc(order.rider.phone)}">Call rider ${esc(order.rider.phone)}</a>` : ''}`;
   } else if (s === 5) {
     action = `<div class="row">${btn('reorder', 'Reorder same pack', 'go', order.id)}
-      <a class="btn line" href="/order">See all packs</a></div>${reviewBlock(order, capability)}`;
+      <a class="btn line" href="/order">See all packs</a></div>`;
   }
 
-  const shareBtn = `<a class="btn line" target="_blank" rel="noopener" href="${shareUrl(
-    '/order',
-    state.boot?.marketing?.shareText,
-  )}">${icon('wa')} Share Perfect Bite on WhatsApp</a>`;
-
-  const supportPhone = state.boot?.settings?.supportPhone;
   const supportWhatsApp = state.boot?.settings?.whatsapp;
-  const supportBtn = supportPhone
-    ? `<a class="btn line" href="tel:${esc(supportPhone)}">Get help: ${esc(supportPhone)}</a>`
+  const helpRaw = mpesa.helpPhone;
+  const help = helpRaw ? keLinks(helpRaw) : null;
+  const supportBtn = help
+    ? `<a class="btn line" href="tel:${esc(help.dial)}">Call help line ${esc(help.pretty)}</a>`
     : supportWhatsApp
       ? `<a class="btn line" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(supportWhatsApp).slice(1))}?text=${encodeURIComponent(
           `Hi Perfect Bite 254, about order ${order.id}`,
@@ -215,12 +256,11 @@ export function trackerView(order, opts = {}) {
         ${action}
         <hr>
         <p>${order.items.map((i) => `${i.qty} × ${esc(i.name)}${i.note ? ` <small>(${esc(i.note)})</small>` : ''}`).join('<br>')}</p>
-        <p>${order.discount ? `Discount −${ksh(order.discount)}<br>` : ''}Delivery ${ksh(order.fee)}<br>
+        <p>Delivery ${ksh(order.fee)}<br>
           <b>Total ${ksh(order.total)}</b>${s >= 3 && order.receipt ? `<br>Receipt ${esc(order.receipt)}` : ''}${
             order.refundAmount > 0 ? `<br>Refunded ${ksh(order.refundAmount)}` : ''
           }</p>
         ${supportBtn}
-        ${live && capability ? `<div class="share-box"><p class="muted small">Ordering for a group? Send this page to the group chat.</p>${shareBtn}</div>` : ''}
       </div>
 
       <div class="stack" style="align-items:stretch">
@@ -245,63 +285,15 @@ export function trackerView(order, opts = {}) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Review form (delivered orders only)                                        */
-/* -------------------------------------------------------------------------- */
-function reviewBlock(order, capability) {
-  if (!capability) return '';
-  if (order.reviewed || state.reviewed?.[order.id]) {
-    return `<div class="review-done waves"><b>Thank you.</b>
-      <p class="small">Your review is with the owner for approval. Once approved it appears on the home page.</p></div>`;
-  }
-
-  const mapsUrl = state.boot?.marketing?.googleReviewUrl;
-  const ratingErr = state.errors?.['r-rating'];
-  return `<div class="review-form waves" id="reviewBox">
-    <h2 style="font-size:24px">How was your pack?</h2>
-    <p class="muted small">One review per order. The owner reads every one.</p>
-    <form data-form="review" data-id="${esc(order.id)}" novalidate>
-      <fieldset class="choices stars-picker">
-        <legend>Your rating</legend>
-        <div class="seg">
-          ${[5, 4, 3, 2, 1]
-            .map(
-              (n) =>
-                `<button type="button" data-act="rate" data-arg="${n}" aria-pressed="${
-                  String(state.rating) === String(n)
-                }" aria-label="${n} star${n === 1 ? '' : 's'}">${'★'.repeat(n)}</button>`,
-            )
-            .join('')}
-        </div>
-        ${ratingErr ? `<span class="err" role="alert">${esc(ratingErr)}</span>` : ''}
-      </fieldset>
-      ${field('r-body', 'One line about it', {
-        area: true,
-        hint: 'What did you cook it with, and would you order again?',
-        attrs: 'maxlength="400"',
-      })}
-      <div class="row" style="margin-top:12px">
-        <button class="btn go">Send review</button>
-        ${
-          mapsUrl
-            ? `<a class="btn line" target="_blank" rel="noopener" href="${esc(mapsUrl)}">Also post on Google</a>`
-            : ''
-        }
-      </div>
-    </form>
-  </div>`;
-}
-
-/* -------------------------------------------------------------------------- */
 /* Polling                                                                    */
 /* -------------------------------------------------------------------------- */
-export function startPolling(id, fetchOrder, onUpdate, onError) {
+export function startPolling(id, fetchOrder, onUpdate) {
   stopPolling();
-  const generation = pollGeneration;
   pollOrderId = id;
   failures = 0;
 
   const tick = async () => {
-    if (generation !== pollGeneration || pollOrderId !== id) return;
+    if (pollOrderId !== id) return;
     if (document.hidden) {
       pollTimer = setTimeout(tick, 4000);
       return;
@@ -309,48 +301,28 @@ export function startPolling(id, fetchOrder, onUpdate, onError) {
     let delay = POLL_MS;
     try {
       const data = await fetchOrder();
-      if (generation !== pollGeneration || pollOrderId !== id) return;
+      if (pollOrderId !== id) return;
       failures = 0;
-      setLiveIndicator('This page updates by itself.');
       onUpdate(data);
-      if (data?.order?.status >= 5 || data?.order?.cancelled) {
+      if (data.order.status >= 5 || data.order.cancelled) {
         stopPolling();
         return;
       }
-    } catch (err) {
-      if (generation !== pollGeneration || pollOrderId !== id) return;
-      if (err?.status === 403 || err?.status === 404) {
-        stopPolling();
-        return;
-      }
+    } catch {
       failures += 1;
-      if (failures >= 2) {
-        setLiveIndicator('Reconnecting to the kitchen…');
-      }
-      onError?.(err, failures);
       delay = Math.min(POLL_MS * 2 ** failures, POLL_MAX_MS);
     }
-    if (generation !== pollGeneration || pollOrderId !== id) return;
     pollTimer = setTimeout(tick, delay);
   };
 
-  pollTimer = setTimeout(tick, 4000);
+  pollTimer = setTimeout(tick, POLL_MS);
 
-  const onVisible = () => {
-    if (generation === pollGeneration && !document.hidden && pollOrderId === id) {
-      clearTimeout(pollTimer);
-      pollTimer = setTimeout(tick, 200);
+  resumeHandlers = () => {
+    if (!document.hidden && pollOrderId === id) {
+      if (pollTimer) clearTimeout(pollTimer);
+      pollTimer = setTimeout(tick, 120);
     }
   };
-  resumeHandlers = onVisible;
-  document.addEventListener('visibilitychange', onVisible);
-  window.addEventListener('focus', onVisible);
+  document.addEventListener('visibilitychange', resumeHandlers);
+  window.addEventListener('focus', resumeHandlers);
 }
-
-function setLiveIndicator(text) {
-  if (typeof document.querySelector !== 'function') return;
-  const el = document.querySelector('[data-live]');
-  if (el && el.textContent !== text) el.textContent = text;
-}
-
-export const trackerCapability = (id) => access.get(id);

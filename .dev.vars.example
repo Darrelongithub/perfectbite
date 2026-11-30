@@ -7,19 +7,13 @@
 # Required in all environments — there is no fallback default secret.
 SESSION_SECRET=
 
-# Legacy owner PIN (optional). The redesigned /admin console signs in with
-# accounts from the `staff` table instead — migration 0007 seeds admin / 0000.
-# Keep this only if an older automation still calls POST /api/admin/login.
-# Generate with:  npm run pin:hash -- <your-pin>
-OWNER_PIN_HASH=
+# Optional owner credential bootstrap via Pages secrets instead of `npm run owner:provision`:
+# Generate both values with:
+#   OWNER_PASSWORD="<strong-password>" npm run owner:provision -- --username pb_owner --print-secret
+OWNER_USERNAME=
+OWNER_PASSWORD_HASH=
 
 # Paystack secret key (sk_test_... or sk_live_...).
 # Enables automated M-Pesa STK push and signed webhook confirmation at
-# POST /api/webhooks/paystack. When empty, /admin/settings displays setup
-# instructions and allows optional manual M-Pesa Till/Paybill verification.
+# POST /api/webhooks/paystack. Can also be configured in /admin/mpesa.
 PAYSTACK_SECRET_KEY=
-
-# Optional IndexNow key (32 hex chars: `openssl rand -hex 16`).
-# Serves /<INDEXNOW_KEY>.txt and pings Bing/Yandex when menu, campaign,
-# or customer reviews change.
-INDEXNOW_KEY=

@@ -2,8 +2,8 @@
  * Web Crypto only: no dependencies, no Node built-ins, works in the Workers
  * runtime and in `node --test` (globalThis.crypto is the same Web Crypto API).
  */
-import type { AccountRole, Env, OwnerCredentialRow, Role, SessionPayload } from './types';
-import { ApiError, conflict, unauthorized } from './http';
+import type { AccountRole, Env, Role, SessionPayload } from './types';
+import { ApiError, unauthorized } from './http';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -79,7 +79,7 @@ export async function verifyHmacHex(
 }
 
 /* ------------------------------------------------------------------------- */
-/* PIN hashing & Owner credentials                                            */
+/* Password hashing, isolated demo policy & provisioned owner accounts        */
 /* ------------------------------------------------------------------------- */
 
 export function randomToken(bytes = 24): string {
@@ -87,7 +87,7 @@ export function randomToken(bytes = 24): string {
   return [...buf].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** Salted SHA-256 of "<salt>:<pin>" — matches `tools/pin-hash.mjs`. */
+/** Salted SHA-256 of "<salt>:<password>". */
 export const hashPin = (salt: string, pin: string): Promise<string> =>
   sha256Hex(`${salt}:${pin}`);
 
@@ -97,84 +97,54 @@ export async function makePin(pin: string): Promise<{ hash: string; salt: string
 }
 
 /**
- * Pitch/demo mode is strictly opt-in (`DEMO_MODE === "true"`) and hard-blocked
- * whenever `ENVIRONMENT === "production"`, so production can never expose demo
- * PINs or demo reset/approval endpoints.
+ * Known demo/default hashes & salts from `migrations/seeds/0002_demo_seed.sql`
+ * (and legacy `0007` revisions). Strictly rejected at runtime unless
+ * `isIsolatedDemoMode(env)` is true.
  */
-export function isDemo(env: Env): boolean {
-  if (String(env.ENVIRONMENT ?? '').trim().toLowerCase() === 'production') return false;
-  return String(env.DEMO_MODE ?? '').trim().toLowerCase() === 'true';
+const KNOWN_DEMO_HASHES = new Set([
+  'fb10b24cb214094ca9a0565acfa2c285b8fe22b37969d332119b2f85824ef793', // admin / 0000
+  '380e36ba489984e068ca35313628f86f780a9d7b4796ee1d6fa9715ecfdd951d', // cook / 1111
+  '7739fd57c09712a33ac0537d76a7e702b24d24de5c88afe6fbf4c3b1756972dd', // packer / 2222
+  '4121eb4fc73df0644075349ea654171fac660a6b443c9e1503f25da7d7347011', // dispatch / 3333
+]);
+
+const KNOWN_DEMO_SALTS = new Set([
+  'a1b2c3d4e5f60708',
+  '9f2c41d1a7b3e650',
+  '3b8e05c7d2a91f46',
+  'c71a6e93b408d25f',
+]);
+
+const WEAK_ADMIN_PASSWORDS = new Set([
+  '0000',
+  '00000000',
+  '1111',
+  '11111111',
+  '1234',
+  '12345678',
+  '2540',
+  'admin',
+  'admin123',
+  'administrator',
+  'password',
+  'password123',
+  'perfectbite',
+  'qwertyui',
+]);
+
+/**
+ * Demo credentials are permitted ONLY in an explicitly isolated demo
+ * environment (`ENVIRONMENT === "demo"` AND `DEMO_MODE === "true"`).
+ * `ENVIRONMENT === "production"` ALWAYS returns `false`, regardless of `DEMO_MODE`.
+ */
+export function isIsolatedDemoMode(
+  env?: Pick<Env, 'ENVIRONMENT' | 'DEMO_MODE'>,
+): boolean {
+  const envName = String(env?.ENVIRONMENT ?? '').trim().toLowerCase();
+  const demoFlag = String(env?.DEMO_MODE ?? '').trim().toLowerCase();
+  if (envName === 'production') return false;
+  return envName === 'demo' && demoFlag === 'true';
 }
-
-export interface OwnerCredentialState {
-  configured: boolean;
-  source: 'database' | 'env' | 'demo' | 'none';
-  salt: string;
-  hash: string;
-  epoch: number;
-}
-
-export async function getOwnerCredentialState(env: Env): Promise<OwnerCredentialState> {
-  try {
-    const row = await env.DB.prepare(
-      'SELECT id, pin_hash, pin_salt, session_epoch, updated_at FROM owner_credentials WHERE id = 1',
-    ).first<OwnerCredentialRow>();
-    if (row && row.pin_hash && row.pin_salt) {
-      return {
-        configured: true,
-        source: 'database',
-        salt: row.pin_salt,
-        hash: row.pin_hash.toLowerCase(),
-        epoch: row.session_epoch ?? 1,
-      };
-    }
-  } catch {
-    /* table absent before migration 0006 — fall through to env */
-  }
-
-  const configured = (env.OWNER_PIN_HASH ?? '').trim();
-  if (configured) {
-    if (configured.includes(':') && !/^sha256:/i.test(configured)) {
-      const [salt, hash] = configured.split(':');
-      if (salt && hash && /^[0-9a-f]{64}$/i.test(hash)) {
-        return { configured: true, source: 'env', salt, hash: hash.toLowerCase(), epoch: 1 };
-      }
-    }
-    const bare = configured.replace(/^sha256:/i, '').toLowerCase();
-    if (/^[0-9a-f]{64}$/.test(bare)) {
-      return { configured: true, source: 'env', salt: '', hash: bare, epoch: 1 };
-    }
-  }
-
-  if (isDemo(env)) {
-    return {
-      configured: true,
-      source: 'demo',
-      salt: '',
-      hash: await sha256Hex('2540'),
-      epoch: 1,
-    };
-  }
-
-  return { configured: false, source: 'none', salt: '', hash: '', epoch: 0 };
-}
-
-export function ownerPinProblem(pin: unknown): string | null {
-  const s = typeof pin === 'string' ? pin : '';
-  if (!s) return 'Enter a PIN.';
-  if (!/^\S{4,32}$/.test(s)) return 'PIN must be 4 to 32 characters with no spaces.';
-  return null;
-}
-
-/* ------------------------------------------------------------------------- */
-/* Unified Owner / Staff accounts (migration 0007)                            */
-/* ------------------------------------------------------------------------- */
-
-export const DEFAULT_ADMIN_USERNAME = 'admin';
-export const DEFAULT_ADMIN_PASSWORD = '0000';
-export const DEFAULT_ADMIN_SALT = 'a1b2c3d4e5f60708';
-export const DEFAULT_ADMIN_HASH =
-  'fb10b24cb214094ca9a0565acfa2c285b8fe22b37969d332119b2f85824ef793';
 
 export function usernameProblem(username: unknown): string | null {
   const s = typeof username === 'string' ? username.trim() : '';
@@ -189,7 +159,28 @@ export function usernameProblem(username: unknown): string | null {
 export function accountPasswordProblem(password: unknown): string | null {
   const s = typeof password === 'string' ? password : '';
   if (!s) return 'Enter a password or PIN.';
-  if (!/^\S{4,32}$/.test(s)) return 'Password must be 4 to 32 characters with no spaces.';
+  if (!/^\S{4,64}$/.test(s)) return 'Password must be 4 to 64 characters with no spaces.';
+  return null;
+}
+
+/**
+ * Administrator password policy: outside isolated demo mode, requires 8–64
+ * non-whitespace characters and rejects default/trivial secrets (`0000`, etc.).
+ */
+export function adminPasswordProblem(
+  password: unknown,
+  env?: Pick<Env, 'ENVIRONMENT' | 'DEMO_MODE'>,
+): string | null {
+  const base = accountPasswordProblem(password);
+  if (isIsolatedDemoMode(env)) return base;
+  const s = typeof password === 'string' ? password : '';
+  if (!s) return 'Enter an administrator password.';
+  if (!/^\S{8,64}$/.test(s)) {
+    return 'Administrator password must be 8 to 64 characters with no spaces.';
+  }
+  if (WEAK_ADMIN_PASSWORDS.has(s.toLowerCase()) || /^(.)\1+$/.test(s)) {
+    return 'Choose a stronger administrator password.';
+  }
   return null;
 }
 
@@ -235,64 +226,165 @@ function normaliseAccountRow(row: Record<string, unknown> | null): AccountRowFul
 }
 
 /**
- * Guarantees the default administrator (`admin` / `0000`) exists. Idempotent:
- * it only inserts when no `admin` account is present, so a changed password
- * is never overwritten. Safe to call on every login — one indexed lookup.
- * Returns null when the accounts schema has not been migrated yet.
+ * True when an account row uses a known demo/default hash or salt, or when an
+ * administrator row still hashes the default `'0000'` secret under any salt.
  */
-export async function ensureDefaultAdmin(env: Env): Promise<AccountRowFull | null> {
-  try {
-    const existing = await env.DB.prepare(
-      `SELECT ${ACCOUNT_COLS} FROM staff WHERE username = ? COLLATE NOCASE OR id = ? LIMIT 1`,
-    )
-      .bind(DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_USERNAME)
-      .first<Record<string, unknown>>();
-    if (existing) return normaliseAccountRow(existing);
+export async function isDemoOrDefaultAccount(
+  row: Pick<AccountRowFull, 'account_role' | 'pin_hash' | 'pin_salt'>,
+): Promise<boolean> {
+  const hash = String(row.pin_hash ?? '').trim().toLowerCase();
+  const salt = String(row.pin_salt ?? '').trim().toLowerCase();
+  if (!hash || !salt) return true;
+  if (KNOWN_DEMO_HASHES.has(hash) || KNOWN_DEMO_SALTS.has(salt)) return true;
+  if (row.account_role === 'admin') {
+    if (safeEqual(await hashPin(salt, '0000'), hash)) return true;
+  }
+  return false;
+}
 
-    const { hash, salt } = await makePin(DEFAULT_ADMIN_PASSWORD);
-    // Prefer the migration's deterministic salt/hash when the table is fresh;
-    // a random salt is equally valid — only the stored pair matters.
-    const useSalt = salt || DEFAULT_ADMIN_SALT;
-    const useHash = useSalt === DEFAULT_ADMIN_SALT ? DEFAULT_ADMIN_HASH : hash;
+/**
+ * Parse and validate `OWNER_PASSWORD_HASH` (`"<hex_salt>:<hex_sha256>"`).
+ * Rejects malformed strings, known demo salts/hashes, and `'0000'` hashes.
+ */
+export async function parseOwnerPasswordHash(
+  raw: unknown,
+): Promise<{ salt: string; hash: string } | null> {
+  const s = String(raw ?? '').trim().toLowerCase();
+  const match = /^([0-9a-f]{16,64}):([0-9a-f]{64})$/.exec(s);
+  if (!match) return null;
+  const salt = match[1]!;
+  const hash = match[2]!;
+  if (KNOWN_DEMO_SALTS.has(salt) || KNOWN_DEMO_HASHES.has(hash)) return null;
+  if (safeEqual(await hashPin(salt, '0000'), hash)) return null;
+  return { salt, hash };
+}
+
+/**
+ * Read-only check for whether at least one valid, non-default owner account is
+ * provisioned (via `OWNER_USERNAME` + `OWNER_PASSWORD_HASH` secrets or in D1).
+ * Never mutates D1.
+ */
+export async function hasProvisionedOwner(env: Env): Promise<boolean> {
+  if (isIsolatedDemoMode(env)) {
     try {
-      await env.DB.prepare(
-        `INSERT OR IGNORE INTO staff
-           (id, name, role, username, account_role, pin_hash, pin_salt, active, revoked, created_at, session_epoch)
-         VALUES (?, ?, 'Admin', ?, 'admin', ?, ?, 1, 0, ?, 1)`,
-      )
-        .bind('admin', 'Administrator', DEFAULT_ADMIN_USERNAME, useHash, useSalt, Date.now())
-        .run();
+      const raw = await env.DB.prepare(
+        `SELECT ${ACCOUNT_COLS} FROM staff
+          WHERE (account_role = 'admin' OR role = 'Admin') AND active = 1 AND revoked = 0
+          LIMIT 1`,
+      ).first<Record<string, unknown>>();
+      const row = normaliseAccountRow(raw);
+      return Boolean(row?.pin_hash && row?.pin_salt);
     } catch {
-      // Pre-0007 schema (role CHECK without Admin): fall back to a legacy role
-      // value with account_role admin so the account still works.
-      await env.DB.prepare(
-        `INSERT OR IGNORE INTO staff
-           (id, name, role, pin_hash, pin_salt, active, revoked, created_at, session_epoch)
-         VALUES (?, ?, 'Kitchen', ?, ?, 1, 0, ?, 1)`,
-      )
-        .bind('admin', 'Administrator', useHash, useSalt, Date.now())
-        .run();
+      return false;
     }
-    const created = await env.DB.prepare(
-      `SELECT ${ACCOUNT_COLS} FROM staff WHERE id = ?`,
-    )
-      .bind('admin')
-      .first<Record<string, unknown>>();
-    return normaliseAccountRow(created);
+  }
+
+  const envUser = String(env.OWNER_USERNAME ?? '').trim().toLowerCase();
+  const envHash = String(env.OWNER_PASSWORD_HASH ?? '').trim();
+  if (envUser || envHash) {
+    if (usernameProblem(envUser) !== null) return false;
+    const parsed = await parseOwnerPasswordHash(envHash);
+    if (!parsed) return false;
+    return true;
+  }
+
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT ${ACCOUNT_COLS} FROM staff
+        WHERE (account_role = 'admin' OR role = 'Admin') AND active = 1 AND revoked = 0`,
+    ).all<Record<string, unknown>>();
+    for (const raw of results ?? []) {
+      const row = normaliseAccountRow(raw);
+      if (row && !(await isDemoOrDefaultAccount(row))) {
+        return true;
+      }
+    }
+    return false;
   } catch {
-    return null;
+    return false;
   }
 }
 
 /**
- * Finds an account by username, legacy staff id, or display name
- * (case-insensitive). The unified sign-in accepts any of the three so
- * existing kitchen logins keep working while new staff use usernames.
+ * Materialise `OWNER_USERNAME` + `OWNER_PASSWORD_HASH` into D1 when no
+ * non-default administrator row exists yet. Never invents default credentials,
+ * and fails closed (`503`) if partial/weak env credentials are supplied.
  */
-export async function findAccount(
-  env: Env,
-  identifier: string,
-): Promise<AccountRowFull | null> {
+export async function syncProvisionedOwner(env: Env): Promise<void> {
+  if (isIsolatedDemoMode(env)) return;
+
+  const envUser = String(env.OWNER_USERNAME ?? '').trim().toLowerCase();
+  const envHash = String(env.OWNER_PASSWORD_HASH ?? '').trim();
+  if (!envUser && !envHash) return;
+
+  if (usernameProblem(envUser) !== null) {
+    throw new ApiError(
+      503,
+      'Provisioned OWNER_USERNAME is missing or invalid.',
+      'owner_misconfigured',
+    );
+  }
+  const parsed = await parseOwnerPasswordHash(envHash);
+  if (!parsed) {
+    throw new ApiError(
+      503,
+      'Provisioned OWNER_PASSWORD_HASH is missing, malformed, or uses a prohibited default.',
+      'owner_misconfigured',
+    );
+  }
+
+  const { results } = await env.DB.prepare(
+    `SELECT ${ACCOUNT_COLS} FROM staff
+      WHERE (account_role = 'admin' OR role = 'Admin') AND active = 1 AND revoked = 0`,
+  ).all<Record<string, unknown>>();
+
+  for (const raw of results ?? []) {
+    const row = normaliseAccountRow(raw);
+    if (row && !(await isDemoOrDefaultAccount(row))) {
+      return;
+    }
+  }
+
+  const existingRaw = await env.DB.prepare(
+    `SELECT ${ACCOUNT_COLS} FROM staff
+      WHERE username = ? COLLATE NOCASE OR id = ? COLLATE NOCASE
+      LIMIT 1`,
+  )
+    .bind(envUser, envUser)
+    .first<Record<string, unknown>>();
+  const existing = normaliseAccountRow(existingRaw);
+
+  if (existing) {
+    await env.DB.prepare(
+      `UPDATE staff
+          SET name = COALESCE(NULLIF(trim(name), ''), 'Administrator'),
+              role = 'Admin',
+              username = ?,
+              account_role = 'admin',
+              pin_hash = ?,
+              pin_salt = ?,
+              active = 1,
+              revoked = 0,
+              session_epoch = COALESCE(session_epoch, 0) + 1
+        WHERE id = ?`,
+    )
+      .bind(envUser, parsed.hash, parsed.salt, existing.id)
+      .run();
+    return;
+  }
+
+  const id = `owner_${randomToken(4)}`;
+  await env.DB.prepare(
+    `INSERT INTO staff
+      (id, name, role, username, account_role, pin_hash, pin_salt, active, revoked, created_at, session_epoch)
+     VALUES (?, 'Administrator', 'Admin', ?, 'admin', ?, ?, 1, 0, ?, 1)`,
+  )
+    .bind(id, envUser, parsed.hash, parsed.salt, Date.now())
+    .run();
+}
+
+/** Finds an account by username, staff id, or display name (case-insensitive). */
+export async function findAccount(env: Env, identifier: string): Promise<AccountRowFull | null> {
   const id = String(identifier ?? '').trim();
   if (!id) return null;
   try {
@@ -312,112 +404,16 @@ export async function findAccount(
 export async function verifyAccountPassword(
   row: AccountRowFull,
   password: string,
+  env?: Pick<Env, 'ENVIRONMENT' | 'DEMO_MODE'>,
 ): Promise<boolean> {
   if (!password || !row.pin_hash || !row.pin_salt) return false;
-  return safeEqual(await hashPin(row.pin_salt, password), row.pin_hash.toLowerCase());
-}
-
-export async function accountFingerprint(row: {
-  pin_hash: string;
-  session_epoch: number;
-}): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(`${row.pin_hash}:${row.session_epoch}`),
-  );
-  return b64urlBytes(new Uint8Array(digest));
-}
-
-/**
- * Verifies the owner PIN against `owner_credentials` in D1 first, then
- * `OWNER_PIN_HASH` in env (`<salt>:<hex>`, `sha256:<hex>`, or bare hex).
- * Fails closed when neither is configured — there is no default PIN.
- */
-export async function verifyOwnerPin(pin: string, env: Env): Promise<boolean> {
-  if (!pin || typeof pin !== 'string') return false;
-  const state = await getOwnerCredentialState(env);
-  if (!state.configured) return false;
-  if (state.salt) {
-    return safeEqual(await hashPin(state.salt, pin), state.hash);
-  }
-  return safeEqual(await sha256Hex(pin), state.hash);
-}
-
-export async function ownerFingerprint(env: Env): Promise<string> {
-  const state = await getOwnerCredentialState(env);
-  if (!state.configured) return '';
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    enc.encode(`owner:${state.source}:${state.hash}:${state.epoch}`),
-  );
-  return b64urlBytes(new Uint8Array(digest));
-}
-
-export async function setupOwnerPin(pin: string, env: Env): Promise<void> {
-  const state = await getOwnerCredentialState(env);
-  if (state.configured) {
-    throw conflict('Owner PIN is already configured. Sign in with your existing PIN.');
-  }
-  const { hash, salt } = await makePin(pin);
-  try {
-    await env.DB.prepare(
-      'INSERT INTO owner_credentials (id, pin_hash, pin_salt, session_epoch, updated_at) VALUES (1, ?, ?, 1, ?)',
-    )
-      .bind(hash, salt, Date.now())
-      .run();
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/UNIQUE constraint/i.test(msg)) {
-      throw conflict('Owner PIN is already configured. Sign in with your existing PIN.');
+  if (!isIsolatedDemoMode(env)) {
+    if (await isDemoOrDefaultAccount(row)) return false;
+    if (row.account_role === 'admin' && WEAK_ADMIN_PASSWORDS.has(password.toLowerCase())) {
+      return false;
     }
-    throw err;
   }
-}
-
-export async function rotateOwnerPin(
-  currentPin: string,
-  newPin: string,
-  env: Env,
-): Promise<{ ok: boolean }> {
-  if (!(await verifyOwnerPin(currentPin, env))) {
-    return { ok: false };
-  }
-  const { hash, salt } = await makePin(newPin);
-  await env.DB.prepare(
-    `INSERT INTO owner_credentials (id, pin_hash, pin_salt, session_epoch, updated_at)
-     VALUES (1, ?, ?, 2, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       pin_hash = excluded.pin_hash,
-       pin_salt = excluded.pin_salt,
-       session_epoch = owner_credentials.session_epoch + 1,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(hash, salt, Date.now())
-    .run();
-  return { ok: true };
-}
-
-/* ------------------------------------------------------------------------- */
-/* Signed session cookies                                                     */
-/* ------------------------------------------------------------------------- */
-
-const COOKIE_STAFF = 'pb_staff';
-const COOKIE_OWNER = 'pb_owner';
-const SESSION_TTL = 60 * 60 * 8; // 8 hours
-
-export function hasSessionSecret(env: Env): boolean {
-  return Boolean(env.SESSION_SECRET && env.SESSION_SECRET.trim().length >= 16);
-}
-
-function sessionSecret(env: Env): string {
-  const s = (env.SESSION_SECRET ?? '').trim();
-  if (s.length >= 16) return s;
-  if (isDemo(env)) return 'demo-only-ephemeral-session-secret-not-for-prod';
-  throw new ApiError(
-    500,
-    'SESSION_SECRET is not configured. Set SESSION_SECRET (32+ random characters) in .dev.vars or Cloudflare Pages secrets.',
-    'misconfigured',
-  );
+  return safeEqual(await hashPin(row.pin_salt, password), row.pin_hash.toLowerCase());
 }
 
 const b64urlBytes = (bytes: Uint8Array): string =>
@@ -433,6 +429,43 @@ const unb64url = (s: string): string => {
   const bin = atob(pad + '==='.slice((pad.length + 3) % 4));
   return dec.decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
 };
+
+export async function accountFingerprint(row: {
+  pin_hash: string;
+  session_epoch: number;
+}): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    enc.encode(`${row.pin_hash}:${row.session_epoch}`),
+  );
+  return b64urlBytes(new Uint8Array(digest));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Signed session cookies                                                     */
+/* ------------------------------------------------------------------------- */
+
+const COOKIE_STAFF = 'pb_staff';
+const COOKIE_OWNER = 'pb_owner';
+const SESSION_TTL = 60 * 60 * 8; // 8 hours
+
+export function hasSessionSecret(env: Env): boolean {
+  if (env.SESSION_SECRET && env.SESSION_SECRET.trim().length >= 16) return true;
+  return String(env.ENVIRONMENT ?? '').trim().toLowerCase() === 'development';
+}
+
+function sessionSecret(env: Env): string {
+  const s = (env.SESSION_SECRET ?? '').trim();
+  if (s.length >= 16) return s;
+  if (String(env.ENVIRONMENT ?? '').trim().toLowerCase() === 'development') {
+    return 'local-dev-only-ephemeral-session-secret-not-for-prod';
+  }
+  throw new ApiError(
+    500,
+    'SESSION_SECRET is not configured. Set SESSION_SECRET (32+ random characters) in .dev.vars or Cloudflare Pages secrets.',
+    'misconfigured',
+  );
+}
 
 export async function issueSession(
   env: Env,
@@ -536,33 +569,28 @@ export interface StaffSession {
   accountRole: AccountRole;
 }
 
-export async function staffFingerprint(row: {
-  pin_hash: string;
-  session_epoch: number;
-}): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(`${row.pin_hash}:${row.session_epoch}`),
-  );
-  return b64urlBytes(new Uint8Array(digest));
-}
-
 export async function requireStaff(env: Env, request: Request): Promise<StaffSession> {
   const s = await readSession(env, COOKIE_STAFF, request);
   if (!s || s.k !== 'staff' || !s.id) throw unauthorized('Sign in again.');
+  if (!isIsolatedDemoMode(env) && !(await hasProvisionedOwner(env))) {
+    throw unauthorized('Sign in again.');
+  }
   let row: AccountRowFull | null = null;
   try {
-    const raw = await env.DB.prepare(
-      `SELECT ${ACCOUNT_COLS} FROM staff WHERE id = ?`,
-    )
+    const raw = await env.DB.prepare(`SELECT ${ACCOUNT_COLS} FROM staff WHERE id = ?`)
       .bind(s.id)
       .first<Record<string, unknown>>();
     row = normaliseAccountRow(raw);
   } catch {
     row = null;
   }
-  if (!row || !row.active || row.revoked) throw unauthorized('That login is no longer active.');
-  if (!s.fp || !safeEqual(s.fp, await staffFingerprint(row))) {
+  if (!row || !row.active || row.revoked || row.account_role === 'admin') {
+    throw unauthorized('That login is no longer active.');
+  }
+  if (!isIsolatedDemoMode(env) && (await isDemoOrDefaultAccount(row))) {
+    throw unauthorized('Sign in again.');
+  }
+  if (!s.fp || !safeEqual(s.fp, await accountFingerprint(row))) {
     throw unauthorized('Sign in again. Your login changed.');
   }
   return {
@@ -577,26 +605,16 @@ export async function requireStaff(env: Env, request: Request): Promise<StaffSes
 export async function requireOwner(
   env: Env,
   request: Request,
-): Promise<{ name: string; accountId?: string; username?: string }> {
+): Promise<{ name: string; accountId: string; username?: string }> {
   const s = await readSession(env, COOKIE_OWNER, request);
-  if (!s || s.k !== 'owner') throw unauthorized('Sign in as the owner again.');
-
-  // Legacy owner session (owner_credentials / OWNER_PIN_HASH / demo PIN).
-  if (s.id === 'owner') {
-    const fp = await ownerFingerprint(env);
-    if (!fp || !s.fp || !safeEqual(s.fp, fp)) {
-      throw unauthorized('Sign in as the owner again.');
-    }
-    return { name: s.name ?? 'Owner' };
+  if (!s || s.k !== 'owner' || !s.id) throw unauthorized('Sign in as the owner again.');
+  if (!isIsolatedDemoMode(env) && !(await hasProvisionedOwner(env))) {
+    throw unauthorized('Sign in as the owner again.');
   }
 
-  // Unified admin-account session (migration 0007): the cookie id is the
-  // staff-table id of an account with account_role = 'admin'.
   let row: AccountRowFull | null = null;
   try {
-    const raw = await env.DB.prepare(
-      `SELECT ${ACCOUNT_COLS} FROM staff WHERE id = ?`,
-    )
+    const raw = await env.DB.prepare(`SELECT ${ACCOUNT_COLS} FROM staff WHERE id = ?`)
       .bind(s.id)
       .first<Record<string, unknown>>();
     row = normaliseAccountRow(raw);
@@ -608,6 +626,10 @@ export async function requireOwner(
     row.account_role === 'admin' &&
     row.active &&
     !row.revoked &&
+    !(
+      !isIsolatedDemoMode(env) &&
+      (await isDemoOrDefaultAccount(row))
+    ) &&
     s.fp &&
     safeEqual(s.fp, await accountFingerprint(row))
   ) {

@@ -63,6 +63,17 @@ export const FOOD_SAFETY = {
 };
 
 /**
+ * The photos in `public/img/` show sausages cooked and plated, not the raw pack
+ * the customer receives. They stay as a serving suggestion until real photos of
+ * the raw pack exist, and every surface that shows them says so, so a shopper is
+ * never left thinking the cooked plate is what arrives.
+ */
+export const SERVING_NOTE = 'Serving suggestion: the photo shows them cooked';
+
+/** Alt text for a product photo that shows cooked sausage. */
+export const servingAlt = (name) => `${name}. Serving suggestion, the sausages cooked and plated.`;
+
+/**
  * Buyer FAQ. These exact strings are also emitted as FAQPage structured data,
  * so the rich result in Google matches the accordion on the page word for word.
  *

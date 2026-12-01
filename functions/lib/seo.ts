@@ -18,7 +18,16 @@
 import type { Env, ProductRow } from './types';
 import { getSettings, listAreas, listProducts, toPublicProduct } from './catalog';
 import { stkLive } from './paystack';
-import { BRAND, DEFAULT_FAQ, FOOD_SAFETY, PACK, PACK_POINTS, flavourList } from '../../src/seo-copy.js';
+import {
+  BRAND,
+  DEFAULT_FAQ,
+  FOOD_SAFETY,
+  PACK,
+  PACK_POINTS,
+  SERVING_NOTE,
+  flavourList,
+  servingAlt,
+} from '../../src/seo-copy.js';
 import { pricingTokens, resolveFaq } from '../../src/pricing.js';
 import { resolvePublicOrigin } from '../../src/site-url.js';
 
@@ -258,9 +267,6 @@ export function head(ctx: RenderContext, meta: PageMeta): string {
 const priceLine = (p: { price: number }) =>
   `<p class="price">${ksh(p.price)} <span class="muted">per ${PACK.weight} pack</span></p>`;
 
-/** Alt text is honest about the photos: they show cooked sausages, not the raw pack. */
-export const servingAlt = (name: string): string => `${name}, cooked and served (serving suggestion)`;
-
 function heroSection(ctx: RenderContext, meta: PageMeta) {
   const hero = ctx.publicProducts[0];
   return `<section class="hero hero-top on-dark" id="top-hero">
@@ -277,6 +283,7 @@ function heroSection(ctx: RenderContext, meta: PageMeta) {
         <li>${PACK.weightLabel} per pack</li>
         <li>Raw, for you to cook</li>
         <li>Pay when it is packed</li>
+        <li>Photos show a serving suggestion, cooked</li>
       </ul>
     </div>
     <div class="hero-shelf" aria-hidden="true">${ctx.publicProducts
@@ -310,7 +317,10 @@ function flavourSection(ctx: RenderContext) {
   ${ctx.publicProducts
     .map(
       (p) => `<article class="flavour-card" id="flavour-${esc(p.id)}">
-      <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="640" height="480">
+      <div class="shot">
+        <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="640" height="480">
+        <p class="serve">${esc(SERVING_NOTE)}</p>
+      </div>
       <div>
         <h3>${esc(p.name)}</h3>
         <p>${esc(p.description)}</p>
@@ -419,7 +429,10 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
   <div class="order-grid">${ctx.publicProducts
     .map(
       (p) => `<article class="order-card ${p.available ? '' : 'soldout'}">
-      <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="480" height="360">
+      <div class="shot">
+        <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="480" height="360">
+        <p class="serve">${esc(SERVING_NOTE)}</p>
+      </div>
       <h2>${esc(p.name)}</h2>
       ${priceLine(p)}
       <p class="muted">${esc(p.description)}</p>
@@ -491,7 +504,10 @@ export async function renderStaticPage(ctx: RenderContext, meta: PageMeta): Prom
           <p>${FOOD_SAFETY.full} ${FOOD_SAFETY.storage}</p>
           <p><a class="btn go" href="/order">See the packs</a></p>
         </div>
-        <img src="/img/classic.jpg" alt="Grilled sausage served with a roll and onion salad (serving suggestion)" width="640" height="480">
+        <div class="shot">
+          <img src="/img/classic.jpg" alt="Serving suggestion, the sausages cooked and served with a roll and onion salad." width="640" height="480">
+          <p class="serve">${esc(SERVING_NOTE)}</p>
+        </div>
       </div>
     </div>`;
   }

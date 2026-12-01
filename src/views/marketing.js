@@ -6,7 +6,7 @@
  * descriptions come from `/api/bootstrap`, which reads D1, so nothing here
  * hardcodes what the kitchen sells.
  */
-import { DEFAULT_FAQ, PACK, PACK_POINTS, flavourList } from '../seo-copy.js';
+import { DEFAULT_FAQ, PACK, PACK_POINTS, SERVING_NOTE, flavourList, servingAlt } from '../seo-copy.js';
 import { pricingTokens, paymentFromBoot, resolveFaq } from '../pricing.js';
 import { state, bag, ksh } from '../store.js';
 import { esc, icon, btn, qtyBox, productImage } from '../ui.js';
@@ -20,8 +20,6 @@ const addButton = (p, label = 'Add to bag', cls = 'go', act = 'add') =>
 
 const priceLine = (p) =>
   `<p class="price">${ksh(p.price)} <span class="muted">per ${PACK.weight} pack</span></p>`;
-
-const servingAlt = (name) => `${name}, cooked and served (serving suggestion)`;
 
 export function heroPackCta(p) {
   if (!p) return '';
@@ -123,6 +121,7 @@ function hero(list, p) {
         <li>${PACK.weightLabel} per pack</li>
         <li>Raw, for you to cook</li>
         <li>Pay when it is packed</li>
+        <li>Photos show a serving suggestion, cooked</li>
       </ul>
       <div class="pager">
         <button class="icon" data-act="turn" data-arg="-1" aria-label="Previous flavour">${icon('left')}</button>
@@ -157,7 +156,10 @@ function flavourShowcase(list) {
   ${list
     .map(
       (p) => `<article class="flavour-card ${p.available ? '' : 'soldout'}" id="flavour-${esc(p.id)}">
-    <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="640" height="480">
+    <div class="shot">
+      <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="640" height="480">
+      <p class="serve">${esc(SERVING_NOTE)}</p>
+    </div>
     <div>
       <h3><a href="/product/${esc(p.id)}">${esc(p.name)}</a></h3>
       <p>${esc(p.description)}</p>
@@ -211,7 +213,10 @@ export function orderView() {
     .map((p) => {
       const q = state.orderQty[p.id] ?? 1;
       return `<article class="order-card ${p.available ? '' : 'soldout'}">
-    <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="480" height="360">
+    <div class="shot">
+      <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="480" height="360">
+      <p class="serve">${esc(SERVING_NOTE)}</p>
+    </div>
     <h2><a href="/product/${esc(p.id)}">${esc(p.name)}</a></h2>
     ${priceLine(p)}
     <p class="muted">${esc(p.description || '')}</p>

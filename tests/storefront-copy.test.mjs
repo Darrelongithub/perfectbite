@@ -172,6 +172,23 @@ describe('the storefront sells raw sausage, not cooked food', () => {
     assert.doesNotMatch(visible, /ready to eat/i);
   });
 
+  test('the cooked product photos are labelled as a serving suggestion', async () => {
+    const products = await liveProducts();
+    for (const path of ['/', '/order', `/product/${products[0].id}`, '/about']) {
+      const { text } = await get(path);
+      assert.match(
+        textOf(text),
+        /serving suggestion/i,
+        `${path} shows a cooked photo without saying it is a serving suggestion`,
+      );
+    }
+
+    const { text } = await get(`/product/${products[0].id}`);
+    const alt = tag(text, /<img class="product-img"[^>]*alt="([^"]*)"/);
+    assert.match(alt, /serving suggestion/i, 'the product photo alt must not imply the pack arrives cooked');
+    assert.doesNotMatch(alt, /\braw\b/i, 'the photo is cooked, so its alt must not call it raw');
+  });
+
   test('delivery and freshness timing claims stay out of the copy', async () => {
     const products = await liveProducts();
     for (const path of ['/', '/order']) {

@@ -1,13 +1,11 @@
 /**
  * Product detail page and static storefront pages (`/about`, `/faq`, `/contact`, 404).
  */
-import { DEFAULT_FAQ, PACK } from '../seo-copy.js';
+import { DEFAULT_FAQ, PACK, SERVING_NOTE, servingAlt } from '../seo-copy.js';
 import { pricingTokens, paymentFromBoot, paymentTokens, resolveFaq } from '../pricing.js';
 import { state, ksh } from '../store.js';
 import { esc, btn, field, qtyBox } from '../ui.js';
 import { SOCIAL } from './chrome.js';
-
-export const servingAlt = (name) => `${name}, cooked and served (serving suggestion)`;
 
 export const addButton = (p, label = 'Add to bag', cls = 'go', act = 'add') =>
   p.available ? btn(act, label, cls, p.id) : btn(act, 'Sold out today', cls, p.id, 'disabled');
@@ -58,7 +56,7 @@ export function productView(id) {
   const pay = paymentTokens(paymentFromBoot(state.boot));
 
   return `<div class="product" id="product-${esc(p.id)}">
-    <div class="art"><span><img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}"></span></div>
+    <div class="art"><span><img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}"></span><p class="serve">${esc(SERVING_NOTE)}</p></div>
     <div class="story">
       <h1>${esc(p.name)}</h1>
       <p class="price" style="color:var(--accent)">${ksh(p.price)}</p>
@@ -100,7 +98,7 @@ export const aboutView = () => `<div class="wrap page">
       <p>Cook them all the way through. The middle should be steaming hot, the juices should run clear and there should be no pink meat. If you have a probe thermometer, 75 °C in the thickest part is the target.</p>
       <a class="btn go" href="/order">See the packs</a>
     </div>
-    <div class="art"><a href="/order" aria-label="See the packs"><img src="/img/classic.jpg" alt="Grilled sausage served with a roll and onion salad (serving suggestion)"></a></div>
+    <div class="art"><a href="/order" aria-label="See the packs"><img src="/img/classic.jpg" alt="Serving suggestion, the sausages cooked and served with a roll and onion salad."></a><p class="serve">${esc(SERVING_NOTE)}</p></div>
   </div>
 </div>`;
 

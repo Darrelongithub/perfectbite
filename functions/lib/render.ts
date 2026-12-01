@@ -5,7 +5,7 @@
  * here — they get the bare shell plus `noindex` and `no-store`.
  */
 import type { Env, ProductRow } from './types';
-import { PACK } from '../../src/seo-copy.js';
+import { PACK, SERVING_NOTE, servingAlt } from '../../src/seo-copy.js';
 import {
   buildContext,
   esc,
@@ -19,7 +19,6 @@ import {
   renderOrderPage,
   renderStaticPage,
   resolvePublicPage,
-  servingAlt,
   staticMeta,
   type PageMeta,
   type RenderContext,
@@ -152,7 +151,10 @@ export async function renderProductPage(
   };
 
   const body = `<div class="wrap page product" id="product-${esc(product.id)}">
-  <img class="product-img" src="${esc(product.img)}" alt="${esc(servingAlt(product.name))}" width="800" height="600">
+  <div class="shot">
+    <img class="product-img" src="${esc(product.img)}" alt="${esc(servingAlt(product.name))}" width="800" height="600">
+    <p class="serve">${esc(SERVING_NOTE)}</p>
+  </div>
   <div>
     <h1>${esc(product.name)}</h1>
     <p class="price">KSh&nbsp;${product.price.toLocaleString('en-KE')}</p>

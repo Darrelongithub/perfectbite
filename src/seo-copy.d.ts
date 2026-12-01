@@ -22,6 +22,10 @@ export declare const PACK: {
 
 export declare const PACK_POINTS: readonly (readonly [string, string])[];
 
+export declare const SERVING_NOTE: string;
+
+export declare function servingAlt(name: string): string;
+
 export declare const FOOD_SAFETY: {
   short: string;
   full: string;

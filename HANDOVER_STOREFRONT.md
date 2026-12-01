@@ -232,13 +232,18 @@ Also worth Agent 2's attention, deliberately not edited here:
 ## 6. Image mismatches (flagged, not fixed)
 
 `public/img/classic.jpg`, `chilli.jpg` and `cheese.jpg` all show **cooked**
-sausages, so a storefront that now sells raw packs is illustrating itself with
-cooked food. Alt text was made honest rather than removed:
+sausages, so a storefront that sells raw packs is still illustrating itself with
+cooked food. Until real photos of the raw pack exist, every place those photos
+appear labels them, in visible copy as well as alt text:
 
-- every product image is described as "…, cooked and served (serving
-  suggestion)";
-- the About page image is described as "Grilled sausage served with a roll and
-  onion salad (serving suggestion)".
+- `SERVING_NOTE` in `src/seo-copy.js` ("Serving suggestion: the photo shows them
+  cooked") is printed under the product image on the home cards, the `/order`
+  cards, the product page and the About page;
+- the hero fact list ends with "Photos show a serving suggestion, cooked";
+- alt text reads "<product>. Serving suggestion, the sausages cooked and
+  plated." and never calls the photo raw;
+- `tests/storefront-copy.test.mjs` fails if a product photo ships without that
+  label, or if its alt text claims the photo is raw.
 
 Specific problems:
 
@@ -261,8 +266,8 @@ the same paths and the copy already matches.
 Customer-facing copy and presentation:
 
 - `src/seo-copy.js`, `src/seo-copy.d.ts` — brand copy, `PACK`, `PACK_POINTS`,
-  `FOOD_SAFETY`, rewritten `DEFAULT_FAQ`, new `flavourList()`. `COMPARISON` is
-  gone.
+  `FOOD_SAFETY`, `SERVING_NOTE`, `servingAlt()`, rewritten `DEFAULT_FAQ`, new
+  `flavourList()`. `COMPARISON` is gone.
 - `src/site-url.js`, `src/site-url.d.ts` — new, the public origin resolver.
 - `functions/lib/seo.ts` — site URL resolution, JSON-LD, head tags, all landing and
   static page copy, `staticMeta(path, base, products)`, `priceRangeLabel`.
@@ -300,11 +305,13 @@ npm test              # all six suites pass, 0 failures
 ```
 
 `npm test` builds, typechecks, starts `wrangler pages dev` against a local D1 and
-runs: api (60 tests), seo (17), storefront copy (17), ui render (15), production
+runs: api (60 tests), seo (17), storefront copy (18), ui render (15), production
 readiness (10), audit (43).
 
 The new suite (`tests/storefront-copy.test.mjs`) locks in:
 
+- every cooked product photo carries a visible serving-suggestion label and alt
+  text that does not claim it is raw;
 - no "we cook", "cook it fresh", "zero filler", "same-day", "gourmet",
   "handcrafted", "one obsession" or replacement guarantee on any public page, and
   none in the shipped client bundle;

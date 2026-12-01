@@ -28,6 +28,7 @@ import {
 } from '../orders';
 import { requireStaff } from '../crypto';
 import { normalizePhone } from '../catalog';
+import { mpesaStatus } from '../paystack';
 import type { OrderItemRow, OrderRow } from '../types';
 
 /** Midnight in Africa/Nairobi (UTC+3), as unix ms. */
@@ -93,10 +94,20 @@ const board: Handler = async ({ env, request, url }) => {
     ).all<{ key: string; value: string }>(),
   ]);
 
-  const manualMpesaConfigured =
-    offlineRow?.value === '1' ||
-    (manualRows?.results ?? []).some((r) => (r.value ?? '').trim().length > 0) ||
-    !(env.PAYSTACK_SECRET_KEY ?? '').trim();
+  const paymentCfg = Object.fromEntries(
+    [offlineRow, ...(manualRows?.results ?? [])]
+      .filter((r): r is { key?: string; value: string } => Boolean(r))
+      .map((r) => [r.key ?? 'offline', r.value]),
+  );
+  /*
+   * Same rule as the storefront (`mpesaStatus`): the desk is told what
+   * customers can actually do, and separately whether this deployment lets
+   * staff record a hand-verified receipt (`offline = 1`) — the two are not the
+   * same thing, and conflating them showed staff a receipt field the API
+   * would refuse.
+   */
+  const payments = mpesaStatus(env, paymentCfg);
+  const manualMpesaConfigured = payments.manualDetailsConfigured;
 
   const live = liveRes.results ?? [];
   const completed = completedRes.results ?? [];
@@ -160,6 +171,14 @@ const board: Handler = async ({ env, request, url }) => {
       statusHints: STAFF_STATUS_HINTS,
       offlinePayments: offlineRow?.value === '1',
       manualMpesaConfigured,
+      payments: {
+        state: payments.state,
+        stkLive: payments.stkLive,
+        manualDetailsConfigured: payments.manualDetailsConfigured,
+        /** True when POST /api/staff/orders/:id/receipt will be accepted. */
+        receiptEntryEnabled: payments.offlineEnabled,
+        customerCanPay: payments.customerCanPay,
+      },
       serverTime: now,
       changed: [...live, ...completed, ...cancelled]
         .filter((o) => o.updated_at > since)

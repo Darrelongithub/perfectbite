@@ -55,6 +55,7 @@ import {
   getSettings,
 } from '../catalog';
 import { initiatePaystackRefund, mpesaStatus, paystackMode, stkLive } from '../paystack';
+import { buildReadiness, contactActions, paymentReadiness } from '../readiness';
 import { siteUrl } from '../seo';
 import { pricingTokens } from '../../../src/pricing.js';
 import type { Env, OrderRow, ProductRow } from '../types';
@@ -161,8 +162,16 @@ const overview: Handler = async ({ env, request }) => {
             .all()
         ).results ?? [];
 
+  /*
+   * Owner-configuration readiness (payments + support contact). Reported
+   * separately from infrastructure health so a blank M-Pesa/contact setup is
+   * presented as "owner action needed", never as a broken build.
+   */
+  const readiness = buildReadiness(env, settings);
+
   return ok(
     {
+      readiness,
       stats: {
         ordersToday: stats?.ordersToday ?? 0,
         revenueToday: money(stats?.revenueToday ?? 0),
@@ -829,6 +838,8 @@ const settingsGet: Handler = async ({ env, request }) => {
   const [settings, overdue] = await Promise.all([getSettings(env), getOverdueSettings(env)]);
   const base = siteUrl(env, request);
   const mpesa = mpesaStatus(env, settings);
+  const readiness = buildReadiness(env, settings);
+  const contact = contactActions(settings);
 
   return ok(
     {
@@ -846,6 +857,10 @@ const settingsGet: Handler = async ({ env, request }) => {
       paystackPublicKey: settings.paystack_public_key ?? '',
       expectedMinutes: overdue.expectedMinutes,
       paystackLive: stkLive(env),
+      /* Readiness: what the owner still has to configure, and what is broken. */
+      readiness,
+      /* The links customers actually get; '' means the value is unusable. */
+      contact,
       setup: {
         environment: env.ENVIRONMENT || 'production',
         sessionSecretConfigured: hasSessionSecret(env),
@@ -966,7 +981,7 @@ const settingsUpdate: Handler = async ({ env, request }) => {
     const raw = String(body[key]).trim();
     if (raw && !normalizePhone(raw)) {
       throw badRequest('Enter a Kenyan number, or leave it empty.', {
-        ['k-' + key]: 'Enter a Kenyan number.',
+        ['k-' + key]: 'Enter a Kenyan number, e.g. 07XX XXX XXX.',
       });
     }
     await setSetting(env, key, raw ? (normalizePhone(raw) as string) : '', 1);
@@ -984,7 +999,11 @@ const settingsUpdate: Handler = async ({ env, request }) => {
     clientIp(request),
   );
 
-  return ok({ changed }, { cacheSeconds: 0 });
+  /* Report what is still missing straight after a save, so the form can say
+   * "saved — customers still cannot reach you" instead of looking complete. */
+  const after = buildReadiness(env, await getSettings(env));
+
+  return ok({ changed, readiness: after }, { cacheSeconds: 0 });
 };
 
 /* -------------------------------------------------------------------------- */
@@ -1545,10 +1564,17 @@ const mpesaGet: Handler = async ({ env, request }) => {
   await requireOwner(env, request);
   const settings = await getSettings(env);
   const status = mpesaStatus(env, settings);
+  const readiness = buildReadiness(env, settings);
   const base = siteUrl(env, request);
   return ok(
     {
       status,
+      payments: readiness.payments,
+      /* Payment + contact gaps only — the actionable list for this screen. */
+      issues: readiness.issues.filter(
+        (i) => i.key.startsWith('payments.') || i.key.startsWith('contact.'),
+      ),
+      contactConfigured: readiness.contact.configured,
       till: settings.mpesa_till ?? '',
       paybill: settings.mpesa_paybill ?? '',
       account: settings.mpesa_account ?? '',
@@ -1568,27 +1594,48 @@ const mpesaGet: Handler = async ({ env, request }) => {
       },
       nextStep:
         status.state === 'active'
-          ? 'Automated M-Pesa STK push is live. Customers pay from the order tracker. If the prompt fails, customers see your Lipa na M-Pesa options and help line.'
+          ? status.manualDetailsConfigured
+            ? 'Automated M-Pesa STK push is live and your Lipa na M-Pesa fallback is published. Customers pay from the order tracker; if a prompt fails they see your Pochi/Till/Paybill details and help line.'
+            : 'Automated M-Pesa STK push is live. Add at least one Lipa na M-Pesa option below so a customer whose prompt fails still has a way to pay.'
           : status.state === 'manual'
-            ? 'Manual M-Pesa is active. Customers see your Lipa na M-Pesa options (Pochi la Biashara / Till / Paybill) and help line on the tracker. Add PAYSTACK_SECRET_KEY in Cloudflare Pages secrets when ready for automated STK push.'
-            : 'Add your Pochi la Biashara, Till or Paybill below for manual Lipa na M-Pesa, or configure PAYSTACK_SECRET_KEY for automated STK push.',
+            ? 'Manual M-Pesa is active: customers see your Lipa na M-Pesa options (Pochi la Biashara / Till / Paybill) and help line on the tracker. Add PAYSTACK_SECRET_KEY in Cloudflare Pages secrets when you want automated STK prompts.'
+            : status.state === 'receipts'
+              ? 'Staff can record M-Pesa receipts, but customers have no payment details to use. Add your Pochi la Biashara, Till or Paybill below — it appears on the tracker immediately.'
+              : 'Nothing is configured: a customer whose pack is ready cannot pay. Add your Pochi la Biashara, Till or Paybill below (immediate), or set PAYSTACK_SECRET_KEY for automated STK push.',
     },
     { cacheSeconds: 0 },
   );
 };
 
+/**
+ * Owner "Run connection check". Deliberately performs NO live charge and NO
+ * network call to Paystack — it reports what this deployment is configured to
+ * do, so a broken key is never discovered by prompting a real customer.
+ */
 const mpesaTest: Handler = async ({ env, request }) => {
   await requireOwner(env, request);
   assertSameOrigin(request, env);
   const settings = await getSettings(env);
   const status = mpesaStatus(env, settings);
+  const readiness = buildReadiness(env, settings);
   return ok(
     {
       status,
+      payments: readiness.payments,
+      liveChargeAttempted: false,
       message:
         status.state === 'active'
-          ? `Paystack key detected (${status.mode}). Automated M-Pesa STK prompts are enabled.`
-          : 'No Paystack secret detected on this deployment. Manual M-Pesa details remain active.',
+          ? `Paystack key detected (${status.mode}). Automated M-Pesa STK prompts are enabled — no test charge was sent.`
+          : status.state === 'manual'
+            ? 'No Paystack secret on this deployment, so no prompt is ever promised. Manual M-Pesa details are published and customers can pay with them now.'
+            : status.state === 'receipts'
+              ? 'No Paystack secret and no published M-Pesa details: only your staff can record a receipt. Customers cannot pay from the tracking page yet.'
+            : 'No Paystack secret and no M-Pesa details: customers cannot pay yet. Add Pochi la Biashara, Till or Paybill below.',
+      next: readiness.payments.customerCanPay
+        ? readiness.payments.stkLive && !readiness.payments.manualDetailsConfigured
+          ? 'Optional: add a Lipa na M-Pesa fallback so a failed prompt is not a dead end.'
+          : 'Payments are ready for customers.'
+        : 'Add a Lipa na M-Pesa option below to unblock customer payments.',
     },
     { cacheSeconds: 0 },
   );

@@ -23,6 +23,51 @@ const fmtDate = (t) =>
   t ? new Date(t).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 
 /* -------------------------------------------------------------------------- */
+/* Readiness: owner configuration vs deployment problems                       */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Turns the `/api/admin/*` readiness payload into an actionable panel.
+ *
+ * `kind` is the whole point: `owner-config` issues are things the owner fills
+ * in on this dashboard (M-Pesa details, support contact), while `deployment`
+ * issues are engineering problems (missing SESSION_SECRET, test Paystack key in
+ * production). Missing/hostile payloads render nothing instead of throwing.
+ */
+export function readinessPanel(readiness) {
+  if (!readiness || typeof readiness !== 'object') return '';
+  const issues = Array.isArray(readiness.issues) ? readiness.issues : [];
+  const usable = issues.filter((i) => i && typeof i.message === 'string');
+  const blocking = usable.filter((i) => i.severity === 'blocking');
+  const warnings = usable.filter((i) => i.severity !== 'blocking');
+
+  const row = (i) => `<li style="margin-bottom:10px">
+      <span class="badge ${i.kind === 'deployment' ? 'bad' : 'warn'}">${
+        i.kind === 'deployment' ? 'Deployment' : 'Owner setup'
+      }</span>
+      <div style="margin-top:6px">${esc(i.message)}</div>
+      ${i.action ? `<div class="small muted" style="margin-top:4px"><b>Fix:</b> ${esc(i.action)}</div>` : ''}
+    </li>`;
+
+  if (!usable.length) {
+    return `<div class="note-block" style="margin-bottom:20px">
+      <b>Payments and contact are configured.</b>
+      <span class="small"> Customers can pay and reach you from every page.</span>
+    </div>`;
+  }
+
+  return `
+  ${blocking.length ? `<div class="err-block" role="alert" style="margin-bottom:20px">
+      <b>Customers cannot complete an order yet — ${blocking.length} setup step${blocking.length === 1 ? '' : 's'} left</b>
+      <ul style="margin:10px 0 0;padding-left:18px">${blocking.map(row).join('')}</ul>
+    </div>` : ''}
+  ${warnings.length ? `<div class="note-block" style="margin-bottom:20px">
+      <b>Worth fixing${blocking.length ? ' next' : ''}</b>
+      <ul style="margin:10px 0 0;padding-left:18px">${warnings.map(row).join('')}</ul>
+    </div>` : ''}`;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Overview                                                                   */
 /* -------------------------------------------------------------------------- */
 export function ownerToday(data = {}) {
@@ -40,6 +85,7 @@ export function ownerToday(data = {}) {
   const flavourMax = Math.max(1, ...(data.flavours ?? []).map((f) => f.packs));
 
   return `
+  ${readinessPanel(data.readiness)}
   ${
     stuck.length
       ? `<div class="err-block" role="alert" style="margin-bottom:20px">
@@ -672,11 +718,19 @@ export function ownerStaffDialog(account) {
 export function ownerMpesa(data = {}) {
   const st = data.status ?? {};
   const paystack = data.paystack ?? {};
-  const stateCls = st.state === 'active' ? 'ok' : st.state === 'manual' ? 'warn' : 'bad';
+  const stateCls =
+    st.state === 'active' ? 'ok' : st.state === 'manual' ? 'warn' : st.state === 'receipts' ? 'warn' : 'bad';
   const stateLabel =
-    st.state === 'active' ? 'M-Pesa active' : st.state === 'manual' ? 'Manual M-Pesa' : 'Awaiting setup';
+    st.state === 'active'
+      ? 'M-Pesa active'
+      : st.state === 'manual'
+        ? 'Manual M-Pesa'
+        : st.state === 'receipts'
+          ? 'Receipts only'
+          : 'Awaiting setup';
 
   return `<div class="dash-section">
+    ${readinessPanel(Array.isArray(data.issues) ? { issues: data.issues } : null)}
     <section class="panel">
       <div class="row between">
         <div>
@@ -691,8 +745,8 @@ export function ownerMpesa(data = {}) {
         <div><span>Till</span><b>${data.till ? esc(data.till) : '—'}</b></div>
         <div><span>Paybill</span><b>${data.paybill ? esc(data.paybill) : '—'}</b></div>
         <div><span>Account</span><b>${data.account ? esc(data.account) : '—'}</b></div>
-        <div><span>Help line</span><b>${data.helpPhone ? esc(data.helpPhone) : '— (falls back to storefront phone)'}</b></div>
-        <div><span>Manual receipts</span><b>${data.offline ? 'Allowed' : 'Off'}</b></div>
+        <div><span>Help line</span><b>${data.helpPhone ? esc(data.helpPhone) : data.contactConfigured ? '— (falls back to storefront phone)' : '— no support contact configured'}</b></div>
+        <div><span>Staff receipt entry</span><b>${data.offline ? 'Allowed' : 'Off'}</b></div>
         <div><span>Public key</span><b>${paystack.publicKeyConfigured ? 'Saved' : '—'}</b></div>
       </div>
       <p class="note-block">${esc(data.nextStep ?? '')}</p>
@@ -819,8 +873,12 @@ export function ownerAudit(data = {}) {
 export function ownerSettings(settings = {}, data = {}) {
   const live = settings.paystackLive === true;
   const setup = settings.setup ?? {};
+  const contact = settings.contact ?? {};
+  const mpesa = settings.mpesa ?? {};
 
-  return `<div class="grid2">
+  return `
+  ${readinessPanel(settings.readiness)}
+  <div class="grid2">
     <form class="panel stack" data-form="contact" novalidate style="align-items:stretch">
       <h2>Storefront contact</h2>
       <div class="form-grid">
@@ -842,6 +900,15 @@ export function ownerSettings(settings = {}, data = {}) {
         attrs: 'maxlength="180"',
       })}
       <button class="btn go sm">Save contact details</button>
+      ${
+        contact.configured
+          ? `<p class="small">Customers see:
+              ${contact.whatsappLink ? `<a class="link" href="${esc(contact.whatsappLink)}" target="_blank" rel="noopener">WhatsApp ${esc(contact.whatsapp)}</a>` : 'no WhatsApp'}
+              ${contact.phoneLink ? ` · <a class="link" href="${esc(contact.phoneLink)}">Call ${esc(contact.phone)}</a>` : ''}
+              ${contact.helpLink && contact.helpPhone !== contact.phone ? ` · <a class="link" href="${esc(contact.helpLink)}">Help line ${esc(contact.helpPhone)}</a>` : ''}
+             </p>`
+          : `<p class="err-block small">No usable support contact yet — the footer, /contact page and the tracker help button stay empty, and a customer with a payment problem has no way to reach you.</p>`
+      }
       <p class="muted small">Pochi la Biashara, Till, Paybill, the customer help line and payment instructions live in the
         <a class="link" href="/admin/mpesa">M-Pesa</a> section.</p>
     </form>
@@ -858,14 +925,17 @@ export function ownerSettings(settings = {}, data = {}) {
     </form>
 
     <section class="panel stack" style="align-items:stretch">
-      <h2>Administrator security</h2>
+      <h2>Deployment status</h2>
       <p class="muted small">You are signed in as <b>${esc(state.ownerName ?? 'Administrator')}</b>. Change your own password from
         <a class="link" href="/admin/team">Staff accounts → Reset password</a>. Disabling an account or resetting its password ends its sessions immediately.</p>
       <div class="row">
         <span class="badge ${setup.sessionSecretConfigured ? 'ok' : 'bad'}">Session secret ${setup.sessionSecretConfigured ? 'set' : 'missing'}</span>
         <span class="badge">Env: ${esc(setup.environment ?? 'production')}</span>
         <span class="badge ${live ? 'ok' : 'warn'}">${live ? `Paystack ${esc(setup.paystackMode ?? 'live')}` : 'Paystack not configured'}</span>
+        <span class="badge ${mpesa.customerCanPay ? 'ok' : 'bad'}">${mpesa.customerCanPay ? 'Customers can pay' : 'Customers cannot pay'}</span>
       </div>
+      <p class="muted small">Public origin used for links, canonical URLs and the Paystack webhook:
+        <code>${esc(setup.siteUrl ?? '')}</code>. Change it with <code>SITE_URL</code> and redeploy.</p>
     </section>
 
     <section class="panel stack" style="align-items:stretch">

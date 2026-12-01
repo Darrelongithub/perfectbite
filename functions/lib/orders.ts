@@ -15,6 +15,7 @@ import type { Env, OrderItemRow, OrderRow, Role } from './types';
 import { ApiError, badRequest, conflict, forbidden, notFound } from './http';
 import { randomToken } from './crypto';
 import { normalizePhone } from './catalog';
+import { mpesaStatus } from './paystack';
 
 export const STATUS_LABELS = [
   'Order received',
@@ -789,13 +790,13 @@ export async function claimCustomerReceipt(
     "SELECT key, value FROM settings WHERE key IN ('offline', 'mpesa_till', 'mpesa_paybill', 'mpesa_pochi')",
   ).all<{ key: string; value: string }>();
   const cfg = Object.fromEntries((manualRows ?? []).map((r) => [r.key, r.value]));
-  const manualOpen =
-    cfg.offline === '1' ||
-    Boolean((cfg.mpesa_till ?? '').trim()) ||
-    Boolean((cfg.mpesa_paybill ?? '').trim()) ||
-    Boolean((cfg.mpesa_pochi ?? '').trim()) ||
-    !(env.PAYSTACK_SECRET_KEY ?? '').trim();
-  if (!manualOpen) {
+  /*
+   * One shared rule (see `mpesaStatus()`): a claim is accepted when Lipa na
+   * M-Pesa details are published, when the owner allows manual receipts, or
+   * when no automated rail exists — otherwise an unpaid order would be
+   * stranded with no way for the customer to prove payment.
+   */
+  if (!mpesaStatus(env, cfg).customerCanClaim) {
     throw forbidden('Manual M-Pesa code submission is not enabled.');
   }
 

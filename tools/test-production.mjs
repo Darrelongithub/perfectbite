@@ -616,3 +616,366 @@ describe('production owner credential security & upgrade remediation', () => {
     }
   });
 });
+
+/* ========================================================================== */
+/* Payments without a provider: manual fallback, honest customer messaging,   */
+/* origin checks for a configured production origin, and owner verification.   */
+/* ========================================================================== */
+
+describe('production with no payment provider configured', () => {
+  test('unconfigured Paystack never promises a prompt, manual fallback works, and no order is stranded', async () => {
+    runSync(process.execPath, [join(root, 'tools', 'db-local.mjs'), '--reset']);
+
+    const ownerUser = 'mpesa_owner';
+    const ownerPass = 'Westlands-Butchery#7731!';
+    runSync(process.execPath, [
+      join(root, 'tools', 'provision-owner.mjs'),
+      '--username', ownerUser,
+      '--password', ownerPass,
+      '--name', 'M-Pesa Owner',
+    ]);
+
+    // No PAYSTACK_SECRET_KEY at all, and a real (future) production origin.
+    const { base, stop } = await startProdServer({
+      PAYSTACK_SECRET_KEY: '',
+      SITE_URL: 'https://perfectbite254.com',
+    });
+
+    const post = (path, body, headers = {}) =>
+      fetch(`${base}${path}`, {
+        method: 'POST',
+        headers: {
+          origin: base,
+          'cf-connecting-ip': nextIp(),
+          'content-type': 'application/json',
+          ...headers,
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+
+    try {
+      /* 1. Health separates "owner has not configured it" from "broken build". */
+      const health = await (await fetch(`${base}/api/health`)).json();
+      assert.equal(health.environment, 'production');
+      assert.equal(health.ok, true, 'infrastructure is healthy: db reachable + session secret set');
+      assert.equal(health.db, 'ok');
+      assert.equal(health.adminConfigured, true);
+      assert.equal(health.paystackLive, false);
+      assert.equal(health.paystackMode, 'unconfigured');
+      assert.equal(health.readiness.ready, false, 'owner configuration is incomplete');
+      assert.equal(health.readiness.payments.state, 'awaiting');
+      assert.equal(health.readiness.payments.customerCanPay, false);
+      assert.equal(health.readiness.contact.configured, false);
+      const issues = health.readiness.issues;
+      assert.ok(
+        issues.some((i) => i.key === 'payments.unconfigured' && i.kind === 'owner-config' && i.severity === 'blocking'),
+        'missing payment configuration must be reported as owner-config, blocking',
+      );
+      assert.ok(issues.some((i) => i.key === 'contact.missing' && i.kind === 'owner-config'));
+      assert.ok(!issues.some((i) => i.kind === 'deployment'), 'no deployment defect may be invented');
+
+      /* 2. The storefront never promises an automatic prompt. */
+      const boot = await (await fetch(`${base}/api/bootstrap`)).json();
+      assert.equal(boot.paystackLive, false);
+      assert.equal(boot.settings.manualPaymentEnabled, false);
+      assert.equal(boot.settings.paymentState, 'awaiting');
+      assert.equal(boot.settings.customerCanPay, false);
+      assert.doesNotMatch(boot.pricing.paymentShort, /prompt/i);
+      assert.doesNotMatch(boot.pricing.paymentSentence, /M-Pesa prompt/i);
+      assert.doesNotMatch(boot.pricing.paymentPromise, /M-Pesa prompt/i);
+      assert.match(boot.pricing.paymentShort, /after confirmation|when ready/i);
+      assert.equal(boot.settings.whatsapp, '');
+      assert.equal(boot.settings.whatsappLink, '');
+      assert.equal(boot.settings.contactConfigured, false);
+
+      /* 3. Sign in as the provisioned owner (default admin/0000 stays rejected). */
+      const defaultLogin = await post('/api/auth/login', { username: 'admin', password: '0000' });
+      assert.equal(defaultLogin.status, 400, 'admin/0000 must stay rejected in production');
+      assert.equal(hasAuthCookie(defaultLogin), false);
+
+      const ownerLogin = await post('/api/auth/login', { username: ownerUser, password: ownerPass });
+      const ownerLoginText = await ownerLogin.text();
+      assert.equal(ownerLogin.status, 200, `owner login failed: ${ownerLoginText}`);
+      const ownerCookie = (ownerLogin.headers.getSetCookie?.() ?? [''])[0]?.split(';')[0] ?? '';
+      assert.ok(ownerCookie.startsWith('pb_owner='), 'owner session cookie missing');
+
+      /* 4. A real order that reaches "pack ready" with nothing configured. */
+      const created = await post('/api/orders', {
+        items: [{ id: 'classic', qty: 2 }],
+        customer: {
+          name: 'Akinyi Otieno',
+          phone: '0722555666',
+          area: 'Kilimani',
+          street: 'Argwings Kodhek Rd',
+          landmark: 'Opposite Yaya Centre',
+        },
+      });
+      const createdText = await created.text();
+      assert.equal(created.status, 200, `order creation failed: ${createdText}`);
+      const order = JSON.parse(createdText).order;
+      const { id, trackingToken } = order;
+
+      for (const to of [1, 2]) {
+        const moved = await fetch(`${base}/api/admin/orders/${id}/status`, {
+          method: 'POST',
+          headers: {
+            origin: base,
+            cookie: ownerCookie,
+            'cf-connecting-ip': nextIp(),
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ status: to }),
+        });
+        assert.equal(moved.status, 200, `owner could not move the order to ${to}: ${await moved.text()}`);
+      }
+
+      /* 5. Asking for a prompt is refused with an honest, actionable message. */
+      const pay = await fetch(`${base}/api/orders/${id}/pay?t=${trackingToken}`, {
+        method: 'POST',
+        headers: { origin: base, 'cf-connecting-ip': nextIp(), 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(pay.status, 409, 'an unconfigured provider must not pretend to send a prompt');
+      const payJson = await pay.json();
+      assert.equal(payJson.ok, false);
+      assert.equal(payJson.code, 'payments_not_configured');
+      assert.doesNotMatch(payJson.error, /we (will|'ll) send|send you an? M-Pesa prompt|check your phone/i);
+      assert.match(payJson.error, /call you|Lipa na M-Pesa|payment details/i);
+
+      /* 5b. The legacy "resend prompt" endpoint refuses too — it must never
+                answer "prompt sent" or count a prompt that was not sent. */
+      const prompt = await fetch(`${base}/api/orders/${id}/prompt?t=${trackingToken}`, {
+        method: 'POST',
+        headers: { origin: base, 'cf-connecting-ip': nextIp(), 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(prompt.status, 409, 'an unconfigured provider must not report a sent prompt');
+      const promptJson = await prompt.json();
+      assert.equal(promptJson.code, 'payments_not_configured');
+      assert.match(promptJson.error, /No prompt was sent/);
+      assert.equal(
+        (await (await fetch(`${base}/api/orders/${id}?t=${trackingToken}`)).json()).order.promptsSent,
+        0,
+        'a refused prompt must not be counted',
+      );
+
+      const verify = await fetch(`${base}/api/orders/${id}/pay/verify?t=${trackingToken}`, {
+        method: 'POST',
+        headers: { origin: base, 'cf-connecting-ip': nextIp(), 'content-type': 'application/json' },
+        body: JSON.stringify({ reference: 'PSK-NOPE-1' }),
+      });
+      assert.equal(verify.status, 409);
+      assert.equal((await verify.json()).code, 'payments_not_configured');
+
+      /* 6. The tracker tells the customer the truth and keeps a route to pay. */
+      const tracked = await (await fetch(`${base}/api/orders/${id}?t=${trackingToken}`)).json();
+      assert.equal(tracked.payment.state, 'awaiting');
+      assert.equal(tracked.payment.stkLive, false);
+      assert.equal(tracked.payment.customerCanPay, false);
+      assert.equal(tracked.payment.customerCanClaim, true, 'a customer must still be able to prove they paid');
+      assert.equal(tracked.contact.configured, false);
+      assert.equal(tracked.contact.helpLink, '');
+      assert.equal(tracked.order.status, 2);
+
+      const code = 'MK' + String(Date.now()).slice(-8);
+      const claim = await post(`/api/orders/${id}/claim-receipt?t=${trackingToken}`, { receipt: code });
+      const claimText = await claim.text();
+      assert.equal(claim.status, 200, `claim failed: ${claimText}`);
+      const claimJson = JSON.parse(claimText);
+      assert.equal(claimJson.claimedReceipt, code.toUpperCase());
+      assert.equal(claimJson.status, 2, 'a customer claim must never mark an order paid');
+
+      /* 7. Staff cannot confirm payment until the owner switches receipt entry on. */
+      const staffCreate = await fetch(`${base}/api/admin/staff`, {
+        method: 'POST',
+        headers: {
+          origin: base,
+          cookie: ownerCookie,
+          'cf-connecting-ip': nextIp(),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Order Desk', username: 'desk_clerk', password: '4477', accountRole: 'staff' }),
+      });
+      assert.equal(staffCreate.status, 200, `staff creation failed: ${await staffCreate.text()}`);
+
+      const staffLogin = await post('/api/auth/login', { username: 'desk_clerk', password: '4477' });
+      const staffLoginText = await staffLogin.text();
+      assert.equal(staffLogin.status, 200, `staff login failed: ${staffLoginText}`);
+      const staffCookie = (staffLogin.headers.getSetCookie?.() ?? [''])[0]?.split(';')[0] ?? '';
+
+      const blockedReceipt = await fetch(`${base}/api/staff/orders/${id}/receipt`, {
+        method: 'POST',
+        headers: {
+          origin: base,
+          cookie: staffCookie,
+          'cf-connecting-ip': nextIp(),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ receipt: code }),
+      });
+      assert.equal(blockedReceipt.status, 403, 'staff receipt entry must stay off until the owner enables it');
+
+      const staffBoard = await (await fetch(`${base}/api/staff/board`, { headers: { cookie: staffCookie } })).json();
+      assert.equal(staffBoard.payments.receiptEntryEnabled, false);
+      assert.equal(staffBoard.payments.manualDetailsConfigured, false);
+      assert.equal(staffBoard.manualMpesaConfigured, false);
+
+      /* 8. Publishing a Lipa na M-Pesa option unblocks customers immediately. */
+      const publish = await fetch(`${base}/api/admin/settings`, {
+        method: 'PUT',
+        headers: {
+          origin: base,
+          cookie: ownerCookie,
+          'cf-connecting-ip': nextIp(),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ mpesaPochi: '0712345678', mpesaTill: '5432100' }),
+      });
+      const publishText = await publish.text();
+      assert.equal(publish.status, 200, `publishing M-Pesa details failed: ${publishText}`);
+      const publishJson = JSON.parse(publishText);
+      assert.equal(publishJson.readiness.payments.state, 'manual');
+      assert.equal(publishJson.readiness.payments.customerCanPay, true);
+
+      const boot2 = await (await fetch(`${base}/api/bootstrap`)).json();
+      assert.equal(boot2.settings.paymentState, 'manual');
+      assert.equal(boot2.settings.manualPaymentEnabled, true);
+      assert.equal(boot2.settings.customerCanPay, true);
+      assert.equal(boot2.settings.mpesaPochi, '0712345678');
+      assert.doesNotMatch(boot2.pricing.paymentShort, /prompt/i);
+      assert.match(boot2.pricing.paymentSentence, /Lipa na M-Pesa/);
+      assert.match(boot2.pricing.paymentSentence, /0712345678|5432100/);
+
+      const tracked2 = await (await fetch(`${base}/api/orders/${id}?t=${trackingToken}`)).json();
+      assert.equal(tracked2.payment.state, 'manual');
+      assert.equal(tracked2.payment.manualDetailsConfigured, true);
+      assert.equal(tracked2.mpesa.pochi, '0712345678');
+
+      const health2 = await (await fetch(`${base}/api/health`)).json();
+      assert.ok(
+        !health2.readiness.issues.some((i) => i.key === 'payments.unconfigured'),
+        'publishing M-Pesa details clears the blocking payment issue',
+      );
+      assert.equal(health2.readiness.ready, false, 'contact is still missing, so the shop is not ready');
+
+      /* 9. Owner verification is what marks the order paid — never the claim. */
+      const ownerReceipt = await fetch(`${base}/api/admin/orders/${id}/receipt`, {
+        method: 'POST',
+        headers: {
+          origin: base,
+          cookie: ownerCookie,
+          'cf-connecting-ip': nextIp(),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ receipt: code }),
+      });
+      assert.equal(ownerReceipt.status, 200, `owner verification failed: ${await ownerReceipt.text()}`);
+      const paid = await (await fetch(`${base}/api/orders/${id}?t=${trackingToken}`)).json();
+      assert.equal(paid.order.paid, true);
+      assert.equal(paid.order.status, 3);
+      assert.equal(paid.order.receipt, code.toUpperCase());
+
+      // Replaying the same receipt on another order must fail (globally unique).
+      const other = await post('/api/orders', {
+        items: [{ id: 'chilli', qty: 1 }],
+        customer: {
+          name: 'Brian Kiprop',
+          phone: '0733444555',
+          area: 'Westlands',
+          street: 'Ring Road',
+          landmark: 'Near the mall',
+        },
+      });
+      const otherId = (await other.json()).order.id;
+      for (const to of [1, 2]) {
+        await fetch(`${base}/api/admin/orders/${otherId}/status`, {
+          method: 'POST',
+          headers: {
+            origin: base,
+            cookie: ownerCookie,
+            'cf-connecting-ip': nextIp(),
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ status: to }),
+        });
+      }
+      const replay = await fetch(`${base}/api/admin/orders/${otherId}/receipt`, {
+        method: 'POST',
+        headers: {
+          origin: base,
+          cookie: ownerCookie,
+          'cf-connecting-ip': nextIp(),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ receipt: code }),
+      });
+      assert.equal(replay.status, 409, 'a receipt code must never pay two orders');
+
+      /* 10. A support contact clears the last blocking issue. */
+      const contactSave = await fetch(`${base}/api/admin/settings`, {
+        method: 'PUT',
+        headers: {
+          origin: base,
+          cookie: ownerCookie,
+          'cf-connecting-ip': nextIp(),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ whatsapp: '+254 712 345 678', phone: '0700111222' }),
+      });
+      const contactText = await contactSave.text();
+      assert.equal(contactSave.status, 200, `contact save failed: ${contactText}`);
+      const health3 = await (await fetch(`${base}/api/health`)).json();
+      assert.equal(health3.readiness.ready, true, 'payments + contact configured ⇒ ready');
+      assert.deepEqual(health3.readiness.blocking, []);
+      assert.equal(health3.readiness.contact.configured, true);
+      assert.ok(!JSON.stringify(health3.readiness).includes('0712345678'), 'health must not publish phone numbers');
+
+      const boot3 = await (await fetch(`${base}/api/bootstrap`)).json();
+      assert.equal(boot3.settings.whatsapp, '0712345678');
+      assert.equal(boot3.settings.whatsappLink, 'https://wa.me/254712345678');
+      assert.equal(boot3.settings.phoneLink, 'tel:+254700111222');
+      assert.equal(boot3.settings.helpPhone, '0700111222');
+      assert.equal(boot3.settings.contactConfigured, true);
+
+      /* 11. Origin/CSRF: the configured production origin is allowed, others are not. */
+      const orderBody = JSON.stringify({
+        items: [{ id: 'classic', qty: 1 }],
+        customer: {
+          name: 'Grace Wanjiru',
+          phone: '0711222333',
+          area: 'Lavington',
+          street: 'James Gichuru Rd',
+          landmark: 'Blue gate',
+        },
+      });
+      for (const [origin, expected, why] of [
+        ['https://perfectbite254.com', 200, 'the configured production origin must be accepted'],
+        ['https://perfectbite.co.ke', 403, 'an unowned origin must stay rejected'],
+        ['https://evil.example', 403, 'a foreign origin must stay rejected'],
+        ['http://localhost:5173', 403, 'a local dev origin must stay rejected in production'],
+        ['null', 403, 'an opaque origin must stay rejected'],
+      ]) {
+        const res = await fetch(`${base}/api/orders`, {
+          method: 'POST',
+          headers: {
+            origin,
+            'cf-connecting-ip': nextIp(),
+            'content-type': 'application/json',
+          },
+          body: orderBody,
+        });
+        assert.equal(res.status, expected, `${origin}: ${why} (got ${res.status} ${await res.text()})`);
+      }
+
+      // Same-origin requests (no Origin header at all, or the request origin) still work.
+      const sameOrigin = await fetch(`${base}/api/orders`, {
+        method: 'POST',
+        headers: { 'cf-connecting-ip': nextIp(), 'content-type': 'application/json' },
+        body: orderBody,
+      });
+      assert.equal(sameOrigin.status, 200, 'requests without an Origin header must keep working');
+    } finally {
+      await stop();
+    }
+  });
+});

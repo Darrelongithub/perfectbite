@@ -92,7 +92,7 @@ function resolveMpesa(mpesa) {
 function waitingNote(mpesa) {
   const help = mpesa.helpPhone ? keLinks(mpesa.helpPhone) : null;
   const action = help
-    ? `please contact the help line — <a class="link" href="tel:${esc(help.dial)}">${esc(help.pretty)}</a> or <a class="link" target="_blank" rel="noopener" href="https://wa.me/${esc(help.wa)}">WhatsApp</a>.`
+    ? `please call the help line on <a class="link" href="tel:${esc(help.dial)}">${esc(help.pretty)}</a> or message us on <a class="link" target="_blank" rel="noopener" href="https://wa.me/${esc(help.wa)}">WhatsApp</a>.`
     : 'please use the “Get help” option below to reach us.';
   return `<p class="small pay-wait">Please wait for your M-Pesa message to be confirmed. If the delay has been too much, ${action}</p>`;
 }
@@ -186,10 +186,10 @@ export function trackerView(order, opts = {}) {
   } else if (s === 0 || s === 1) {
     const manualReady = Boolean(mpesa.pochi || mpesa.till || mpesa.paybill);
     action = state.boot?.paystackLive
-      ? `<p class="muted">We’ll send the M-Pesa prompt the moment your pack is ready. Nothing to do for now.</p>`
+      ? `<p class="muted">We’ll send the M-Pesa prompt the moment your pack is packed. Nothing to do for now.</p>`
       : manualReady
-        ? `<p class="muted">Your pack is being prepared. When it is ready this page shows the exact amount and the Lipa na M-Pesa details. Nothing to pay yet.</p>`
-        : `<p class="muted">Your pack is being prepared. The kitchen will contact you on ${esc(order.customer.phone)} to arrange M-Pesa payment. Nothing to pay yet.</p>`;
+        ? `<p class="muted">Your pack is being packed. When it is ready this page shows the exact amount and the Lipa na M-Pesa details. Nothing to pay yet.</p>`
+        : `<p class="muted">Your pack is being packed. The kitchen will contact you on ${esc(order.customer.phone)} to arrange M-Pesa payment. Nothing to pay yet.</p>`;
   } else if (s === 2) {
     const label = `${promptSent ? 'Resend' : 'Send'} M-Pesa prompt (${ksh(order.total)})`;
     if (state.boot?.paystackLive) {
@@ -210,10 +210,10 @@ export function trackerView(order, opts = {}) {
             : promptSent
               ? `<div class="pay-state pending"><div class="row"><span class="spinner" aria-hidden="true"></span>
                    <b>Waiting for M-Pesa</b></div>
-                 <p class="small">A prompt for <b>${ksh(order.total)}</b> was sent to ${esc(order.customer.phone)}. Enter your M-Pesa PIN to pay. If the popup timed out or you cancelled it, nothing was charged — send it again.</p>
+                 <p class="small">A prompt for <b>${ksh(order.total)}</b> was sent to ${esc(order.customer.phone)}. Enter your M-Pesa PIN to pay. If the popup timed out or you cancelled it, nothing was charged, so send it again.</p>
                  ${waitingNote(mpesa)}
                  <div class="row">
-                   ${btn('pay-verify', 'I have paid — check now', 'go sm', order.id)}
+                   ${btn('pay-verify', 'I have paid, check now', 'go sm', order.id)}
                    ${btn('pay', 'Resend prompt', 'line sm', order.id)}
                  </div></div>`
               : ''

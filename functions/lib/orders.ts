@@ -18,7 +18,7 @@ import { normalizePhone } from './catalog';
 
 export const STATUS_LABELS = [
   'Order received',
-  'Cooking and packing',
+  'Packing your order',
   'Pack ready, pay now',
   'Payment confirmed',
   'Out for delivery',
@@ -26,17 +26,17 @@ export const STATUS_LABELS = [
 ] as const;
 
 export const STATUS_HINTS = [
-  'The kitchen has your ticket.',
-  'In the pan right now.',
+  'We have your order.',
+  'Your sausages are being packed now.',
   'Pay by M-Pesa to release your pack.',
   'Your receipt is locked to this order.',
   'Your rider is on the way.',
-  'Enjoy your food.',
+  'Your order is delivered.',
 ] as const;
 
 export const STATUS_SHORT = [
   'We’ve got your order',
-  'Cooking fresh now',
+  'Packing now',
   'Your pack is ready',
   'Paid. Thank you.',
   'On its way to you',

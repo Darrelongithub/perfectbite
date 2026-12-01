@@ -6,31 +6,27 @@
  * canonical URL, Open Graph tags and JSON-LD built from live D1 prices.
  * Private routes (`/staff`, `/admin`, `/checkout`, `/track/*`) get `noindex`
  * and the bare shell.
+ *
+ * Copy rules this file is expected to keep:
+ *   - the catalogue is the source of truth: flavour names, prices, stock and
+ *     descriptions are read from D1 and never repeated in this file;
+ *   - the product is raw sausage for the customer to cook, so nothing here may
+ *     say the kitchen cooks, prepares or serves the customer's order;
+ *   - no timing, delivery, replacement, ingredient or food-safety claim that the
+ *     owner has not confirmed, and no comparison with other shops.
  */
 import type { Env, ProductRow } from './types';
 import { getSettings, listAreas, listProducts, toPublicProduct } from './catalog';
 import { stkLive } from './paystack';
-import { BRAND, COMPARISON, DEFAULT_FAQ } from '../../src/seo-copy.js';
+import { BRAND, DEFAULT_FAQ, FOOD_SAFETY, PACK, PACK_POINTS, flavourList } from '../../src/seo-copy.js';
 import { pricingTokens, resolveFaq } from '../../src/pricing.js';
+import { resolvePublicOrigin } from '../../src/site-url.js';
 
 export function siteUrl(env: Env, request?: Request): string {
-  const configured = String(env.SITE_URL ?? env.SITE_ORIGIN ?? '')
-    .trim()
-    .replace(/\/+$/, '');
-  if (configured) return configured;
-  if (request) {
-    const u = new URL(request.url);
-    const host = u.hostname.toLowerCase();
-    const internal =
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
-      host.endsWith('.pages.dev') ||
-      host.endsWith('.e2b.app');
-    if (!internal) return u.origin;
-  }
-  return 'https://perfectbite.co.ke';
+  return resolvePublicOrigin({
+    configured: String(env.SITE_URL ?? env.SITE_ORIGIN ?? ''),
+    requestUrl: request?.url ?? '',
+  });
 }
 
 const absolute = (base: string, path: string): string =>
@@ -64,27 +60,20 @@ export function localBusinessLd(
     image: absolute(base, '/img/classic.jpg'),
     logo: absolute(base, '/img/logo.png'),
     telephone: opts.whatsapp || undefined,
-    priceRange: opts.priceRange || `KES`,
+    priceRange: opts.priceRange || 'KSh',
     currenciesAccepted: 'KES',
     paymentAccepted: 'M-Pesa',
-    servesCuisine: 'Kenyan, Nyama Choma, Sausages',
+    servesCuisine: 'Kenyan',
     address: {
       '@type': 'PostalAddress',
       addressLocality: 'Nairobi',
       addressRegion: 'Nairobi County',
       addressCountry: 'KE',
     },
-    geo: { '@type': 'GeoCoordinates', latitude: -1.2921, longitude: 36.8219 },
     areaServed: (opts.areas ?? []).slice(0, 40).map((name) => ({
       '@type': 'Place',
       name: `${name}, Nairobi`,
     })),
-    openingHoursSpecification: {
-      '@type': 'OpeningHoursSpecification',
-      dayOfWeek: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
-      opens: '09:00',
-      closes: '21:00',
-    },
     sameAs: sameAs.length ? sameAs : undefined,
   };
 }
@@ -100,7 +89,7 @@ export function productLd(base: string, products: ProductRow[]) {
     sku: `PB254-${p.id.toUpperCase()}`,
     brand: { '@type': 'Brand', name: BRAND.name },
     weight: { '@type': 'QuantitativeValue', value: 800, unitCode: 'GRM' },
-    category: 'Gourmet sausages',
+    category: 'Raw pork sausages',
     offers: {
       '@type': 'Offer',
       url: `${base}/product/${p.id}`,
@@ -149,6 +138,17 @@ export const esc = (s: unknown): string =>
     .replace(/"/g, '&quot;');
 
 export const ksh = (n: number): string => `KSh\u00A0${Number(n || 0).toLocaleString('en-KE')}`;
+
+const plainKsh = (n: number): string => `KSh ${Number(n || 0).toLocaleString('en-KE')}`;
+
+/** `KSh 1,100` when there is one price, `KSh 1,100 to 1,300` when there is a range. */
+export function priceRangeLabel(products: { price: number }[]): string {
+  const prices = products.map((p) => Number(p.price)).filter((n) => Number.isFinite(n) && n > 0);
+  if (!prices.length) return 'KSh';
+  const low = Math.min(...prices);
+  const high = Math.max(...prices);
+  return low === high ? plainKsh(low) : `${plainKsh(low)} to ${high.toLocaleString('en-KE')}`;
+}
 
 export const STATIC_PAGES = ['/', '/order', '/about', '/faq', '/contact'] as const;
 
@@ -208,10 +208,6 @@ export async function buildContext(
       Boolean((settings.mpesa_paybill ?? '').trim()) ||
       Boolean((settings.mpesa_pochi ?? '').trim()),
   });
-  const livePrices = products.map((p) => p.price).filter((n) => Number.isFinite(n) && n > 0);
-  const priceRange = livePrices.length
-    ? `KES ${Math.min(...livePrices).toLocaleString('en-KE')} – ${Math.max(...livePrices).toLocaleString('en-KE')}`
-    : `KES`;
 
   return {
     env,
@@ -223,7 +219,7 @@ export async function buildContext(
     whatsapp: settings.whatsapp || undefined,
     phone: settings.phone || undefined,
     pricing,
-    priceRange,
+    priceRange: priceRangeLabel(products),
   };
 }
 
@@ -245,7 +241,7 @@ export function head(ctx: RenderContext, meta: PageMeta): string {
     `<meta property="og:description" content="${esc(meta.description)}">`,
     `<meta property="og:url" content="${esc(canonical)}">`,
     `<meta property="og:image" content="${esc(ogImage)}">`,
-    `<meta property="og:image:alt" content="${esc(BRAND.name)} — ${esc(meta.h1)}">`,
+    `<meta property="og:image:alt" content="${esc(BRAND.name)}: ${esc(meta.h1)}">`,
     '<meta property="og:locale" content="en_KE">',
     '<meta name="twitter:card" content="summary_large_image">',
     `<meta name="twitter:title" content="${esc(meta.title)}">`,
@@ -260,24 +256,27 @@ export function head(ctx: RenderContext, meta: PageMeta): string {
 }
 
 const priceLine = (p: { price: number }) =>
-  `<p class="price">${ksh(p.price)} <span class="muted">for 800&nbsp;g</span></p>`;
+  `<p class="price">${ksh(p.price)} <span class="muted">per ${PACK.weight} pack</span></p>`;
+
+/** Alt text is honest about the photos: they show cooked sausages, not the raw pack. */
+export const servingAlt = (name: string): string => `${name}, cooked and served (serving suggestion)`;
 
 function heroSection(ctx: RenderContext, meta: PageMeta) {
   const hero = ctx.publicProducts[0];
   return `<section class="hero hero-top on-dark" id="top-hero">
   <div class="wrap">
     <div class="hero-copy">
-      <p class="promise">Order now, we cook it fresh, and you pay by M-Pesa when your pack is ready.</p>
+      <p class="promise">Order now, and pay by M-Pesa when your pack is packed.</p>
       <h1>${esc(meta.h1)}</h1>
       <p class="hero-sub">${esc(meta.description)}</p>
       <div class="row">
-        <a class="btn go" href="/order" data-cta="order">Order Your Pack</a>
+        <a class="btn go" href="/order" data-cta="order">Order your packs</a>
         ${hero ? `<a class="btn line" href="/product/${esc(hero.id)}" data-cta="view">View the ${esc(hero.short)} pack</a>` : ''}
       </div>
       <ul class="hero-facts">
-        <li>800&nbsp;g heavy packs</li>
-        <li>Pay only when packed</li>
-        <li>Same-day delivery in Nairobi</li>
+        <li>${PACK.weightLabel} per pack</li>
+        <li>Raw, for you to cook</li>
+        <li>Pay when it is packed</li>
       </ul>
     </div>
     <div class="hero-shelf" aria-hidden="true">${ctx.publicProducts
@@ -287,45 +286,36 @@ function heroSection(ctx: RenderContext, meta: PageMeta) {
 </section>`;
 }
 
-function comparisonSection() {
-  const rows = COMPARISON.map(
-    ([theirs, ours]) =>
-      `<tr><th scope="row">${esc(ours.label)}</th><td class="ours">${esc(ours.value)}</td><td class="theirs">${esc(theirs)}</td></tr>`,
+/**
+ * The pack facts list. It replaces the old supermarket comparison table: same
+ * reassurance, but every line is something the business can stand behind.
+ */
+function packFactsSection() {
+  const rows = PACK_POINTS.map(
+    ([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`,
   ).join('');
-  return `<section class="section wrap" id="difference" aria-labelledby="difference-h">
+  return `<section class="section wrap" id="in-the-pack" aria-labelledby="in-the-pack-h">
   <div class="head">
-    <h2 id="difference-h">Not supermarket sausages</h2>
-    <p class="muted">Same price bracket. Nothing in common.</p>
+    <h2 id="in-the-pack-h">What is in a pack</h2>
+    <p class="muted">Raw sausages, weighed and packed before they reach you.</p>
   </div>
-  <div class="compare-wrap">
-    <table class="compare">
-      <caption class="sr">Perfect Bite 254 compared with ordinary supermarket sausage packs</caption>
-      <thead><tr><th scope="col">What matters</th><th scope="col">Perfect Bite 254</th><th scope="col">Ordinary supermarket packs</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-  </div>
+  <dl class="pack-facts">${rows}</dl>
 </section>`;
-}
-
-function bestFor(id: string): string {
-  if (id === 'chilli') return 'Weekend choma, and anyone who likes heat';
-  if (id === 'cheese') return 'Hosting, and getting children to eat well';
-  return 'Breakfast fry-up, and the family staple';
 }
 
 function flavourSection(ctx: RenderContext) {
   return `<section class="wrap" id="packs" aria-labelledby="packs-h">
-  <div class="head"><h2 id="packs-h">Our fresh packs</h2>
-  <p class="muted">Every pack is 800&nbsp;g of coarse-cut pork, made by hand in Nairobi.</p></div>
+  <div class="head"><h2 id="packs-h">Our packs</h2>
+  <p class="muted">Every pack is ${PACK.weightLabel}, packed in Nairobi.</p></div>
   ${ctx.publicProducts
     .map(
       (p) => `<article class="flavour-card" id="flavour-${esc(p.id)}">
-      <img src="${esc(p.img)}" alt="${esc(p.name)}" loading="lazy" width="640" height="480">
+      <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="640" height="480">
       <div>
         <h3>${esc(p.name)}</h3>
         <p>${esc(p.description)}</p>
         ${priceLine(p)}
-        <p class="muted"><strong>Best for:</strong> ${esc(bestFor(p.id))}</p>
+        <p class="muted"><strong>Pack:</strong> ${PACK.weightLabel}, ${PACK.countLong}</p>
         <div class="row">
           ${
             p.available
@@ -345,15 +335,15 @@ function howSection(ctx: RenderContext) {
   return `<section class="journey waves section" id="how" aria-labelledby="how-h">
   <div class="wrap">
     <div class="head">
-      <h2 id="how-h">Nothing to pay until it’s ready</h2>
-      <p class="muted">Small-batch sausages, made in Nairobi. Most orders are packed within the hour.</p>
+      <h2 id="how-h">Nothing to pay until your pack is packed</h2>
+      <p class="muted">Four steps from your order to your kitchen.</p>
     </div>
     <div class="track-line" id="line" aria-hidden="true"><i></i></div>
     <ol>
-      <li><h3>Our own spice mix</h3><p class="muted">Made by hand in Nairobi, no fillers.</p></li>
-      <li><h3>Made fresh daily</h3><p class="muted">Order online. We cook and pack it fresh.</p></li>
-      <li><h3>Pay when ready</h3><p class="muted">${esc(ctx.pricing.paymentPromise)}</p></li>
-      <li><h3>Delivered to your door</h3><p class="muted">Across Nairobi, straight from our kitchen. Follow it live.</p></li>
+      <li><h3>Pick your packs</h3><p class="muted">Choose your flavours and how many packs you want.</p></li>
+      <li><h3>We pack it</h3><p class="muted">Your raw sausages are packed and set aside for dispatch. Your tracking link shows each step.</p></li>
+      <li><h3>Pay when it is packed</h3><p class="muted">${esc(ctx.pricing.paymentPromise)}</p></li>
+      <li><h3>Rider or pickup</h3><p class="muted">Delivered across Nairobi, or collected at a Pickup Mtaani point. Follow the order live.</p></li>
     </ol>
   </div>
 </section>`;
@@ -361,14 +351,14 @@ function howSection(ctx: RenderContext) {
 
 function cookingSection() {
   const methods: [string, string][] = [
-    ['Grill', '6–8 min over medium coals, turning once. Best for choma.'],
-    ['Pan-fry', '8 min in a dry pan on medium heat, turning every 2 minutes.'],
-    ['Bake', '18 min at 200°C on a lined tray, turning once halfway.'],
+    ['Grill', 'Over medium coals, turning them so they colour evenly.'],
+    ['Pan fry', 'In a pan on medium heat, turning them as they brown.'],
+    ['Bake', 'At 200 °C on a lined tray, turning them once.'],
   ];
   return `<section class="section wrap" id="cooking" aria-labelledby="cooking-h">
   <div class="head">
-    <h2 id="cooking-h">How to cook them: grill, pan-fry or bake</h2>
-    <p class="muted">Fully seasoned and ready to cook. No boiling, no piercing, no guessing.</p>
+    <h2 id="cooking-h">How to cook them: grill, pan fry or bake</h2>
+    <p class="muted">${FOOD_SAFETY.short} They are already seasoned, so there is no need to boil them or prick the skins.</p>
   </div>
   <ol class="cook-steps">
     ${methods
@@ -380,7 +370,8 @@ function cookingSection() {
       )
       .join('')}
   </ol>
-  <p class="muted">Keep refrigerated and cook within 3 days, or freeze on the day it arrives and cook within 2 months.</p>
+  <p class="muted">${FOOD_SAFETY.full}</p>
+  <p class="muted">${FOOD_SAFETY.storage}</p>
 </section>`;
 }
 
@@ -394,14 +385,14 @@ function faqSection(ctx: RenderContext) {
 }
 
 function closingSection(ctx: RenderContext) {
+  const riderAreas = ctx.areas.filter((a) => a.kind === 'rider');
+  const fee = riderAreas.length ? Math.min(...riderAreas.map((a) => a.fee)) : 0;
   return `<section class="section wrap center" id="order-cta">
-  <h2>Order your fresh pack</h2>
-  <p class="muted">We cook it today. You pay by M-Pesa when it is packed and ready.</p>
-  <p><a class="btn go big" href="/order" data-cta="order">Order Fresh Pack</a></p>
+  <h2>Order your packs</h2>
+  <p class="muted">Raw sausages, packed in Nairobi. You pay by M-Pesa when your pack is packed and ready.</p>
+  <p><a class="btn go big" href="/order" data-cta="order">Order your packs</a></p>
   <p class="muted">${
-    ctx.areas.length
-      ? `Delivering to ${ctx.areas.filter((a) => a.kind === 'rider').length} Nairobi estates from ${ksh(Math.min(...ctx.areas.map((a) => a.fee)))}`
-      : 'Nairobi delivery'
+    riderAreas.length ? `Delivering to ${riderAreas.length} Nairobi estates from ${ksh(fee)}` : 'Nairobi delivery'
   } · Pickup Mtaani available</p>
 </section>`;
 }
@@ -409,7 +400,7 @@ function closingSection(ctx: RenderContext) {
 export async function renderLanding(ctx: RenderContext, meta: PageMeta): Promise<string> {
   return [
     heroSection(ctx, meta),
-    comparisonSection(),
+    packFactsSection(),
     flavourSection(ctx),
     howSection(ctx),
     cookingSection(),
@@ -420,11 +411,6 @@ export async function renderLanding(ctx: RenderContext, meta: PageMeta): Promise
     .join('\n');
 }
 
-const minFee = (ctx: RenderContext): number => {
-  const fees = ctx.areas.map((a) => a.fee);
-  return fees.length ? Math.min(...fees) : 0;
-};
-
 export const ORDER_FAQ_COUNT = 4;
 
 export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promise<string> {
@@ -433,10 +419,11 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
   <div class="order-grid">${ctx.publicProducts
     .map(
       (p) => `<article class="order-card ${p.available ? '' : 'soldout'}">
-      <img src="${esc(p.img)}" alt="${esc(p.name)}" loading="lazy" width="480" height="360">
+      <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="480" height="360">
       <h2>${esc(p.name)}</h2>
       ${priceLine(p)}
       <p class="muted">${esc(p.description)}</p>
+      <p class="muted small">${PACK.weightLabel}, ${PACK.countLong}</p>
       ${
         p.available
           ? `<div class="row">
@@ -457,20 +444,20 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
   <section class="section" aria-labelledby="how-order-h">
     <h2 id="how-order-h">How ordering works</h2>
     <ol class="how-list">
-      <li><b>Pick your packs.</b> Every pack is 800&nbsp;g, roughly 8–10 thick sausages — enough for four people as a main, or six alongside a choma spread.</li>
-      <li><b>Tell us where.</b> Choose your Nairobi estate and the delivery fee appears before you commit. Pickup Mtaani is the cheapest option if you are passing through town.</li>
-      <li><b>We cook and pack it.</b> Most orders are packed within the hour, and your tracking link shows exactly which stage the kitchen is on.</li>
-      <li><b>You pay by M-Pesa, only when it is packed.</b> ${esc(ctx.pricing.paymentStep)}</li>
+      <li><b>Pick your packs.</b> Each pack is ${PACK.weightLabel}, ${PACK.countLong}.</li>
+      <li><b>Tell us where.</b> Choose your Nairobi estate and the delivery fee appears before you commit. A Pickup Mtaani point is also available.</li>
+      <li><b>We pack it.</b> Your raw sausages are packed and set aside for dispatch, and your tracking link shows each step.</li>
+      <li><b>You pay by M-Pesa when it is packed.</b> ${esc(ctx.pricing.paymentStep)}</li>
     </ol>
   </section>
 
   <section class="section" aria-labelledby="delivery-h">
     <h2 id="delivery-h">Delivery across Nairobi</h2>
-    <p>Same-day delivery to estates across Nairobi, from ${ksh(minFee(ctx))}. ${
+    <p>We deliver to estates across Nairobi, from ${ksh(minFee(ctx))}. ${
       ctx.areas.filter((a) => a.kind === 'pickup').length
         ? 'There is also a Pickup Mtaani point at a flat rate.'
         : ''
-    } The exact fee for your estate is shown at checkout before you order, and never changes afterwards.</p>
+    } The fee for your estate is shown at checkout before you order, and that is the fee your order is charged at.</p>
     <p class="muted">Popular drop-offs: ${ctx.areas
       .slice(0, 8)
       .map((a) => esc(a.name))
@@ -487,17 +474,24 @@ export async function renderOrderPage(ctx: RenderContext, meta: PageMeta): Promi
 </div>`;
 }
 
+/** Cheapest rider fee, so a Pickup Mtaani price is never quoted as delivery. */
+const minFee = (ctx: RenderContext): number => {
+  const fees = ctx.areas.filter((a) => a.kind === 'rider').map((a) => a.fee);
+  return fees.length ? Math.min(...fees) : 0;
+};
+
 export async function renderStaticPage(ctx: RenderContext, meta: PageMeta): Promise<string> {
   if (meta.path === '/about') {
     return `<div class="wrap page"><header><h1>${esc(meta.h1)}</h1></header>
       <div class="cols2">
         <div class="stack">
-          <p class="lede">We make every sausage by hand with our own spice mix, fresh every day in Nairobi.</p>
-          <p>You order online. We cook it fresh, and you pay by M-Pesa when your pack is ready.</p>
-          <p>No payment up front, no account, and no waiting on hold: your tracking page shows exactly where your pack is.</p>
-          <p><a class="btn go" href="/order">See the flavours</a></p>
+          <p class="lede">Perfect Bite 254 packs raw pork sausages in Nairobi. You cook them at home, the way you like them.</p>
+          <p>Every pack is ${PACK.weightLabel}, ${PACK.countLong}. The number in a pack depends on how each sausage is stuffed, so we describe packs by weight rather than promising an exact count.</p>
+          <p>You order online without an account. Your order number and tracking link show each step, from the pack being packed to the rider leaving with it, and you pay by M-Pesa when your pack is ready.</p>
+          <p>${FOOD_SAFETY.full} ${FOOD_SAFETY.storage}</p>
+          <p><a class="btn go" href="/order">See the packs</a></p>
         </div>
-        <img src="/img/classic.jpg" alt="Classic pork sausages on a dark plate" width="640" height="480">
+        <img src="/img/classic.jpg" alt="Grilled sausage served with a roll and onion salad (serving suggestion)" width="640" height="480">
       </div>
     </div>`;
   }
@@ -509,6 +503,7 @@ export async function renderStaticPage(ctx: RenderContext, meta: PageMeta): Prom
       <p class="muted">Asking about an order? Have your order number ready, or follow it live.</p></header>
       <div class="stack">
         ${ctx.whatsapp ? `<p><a class="btn go" href="https://wa.me/254${esc(ctx.whatsapp.replace(/^0/, ''))}">WhatsApp ${esc(ctx.whatsapp)}</a></p>` : ''}
+        ${ctx.phone ? `<p><a class="btn line" href="tel:${esc(ctx.phone)}">Call ${esc(ctx.phone)}</a></p>` : ''}
         <p><a class="link" href="/track">Track an order</a></p>
         <p><a class="link" href="/faq">Read the questions we get most</a></p>
       </div></div>`;
@@ -516,49 +511,55 @@ export async function renderStaticPage(ctx: RenderContext, meta: PageMeta): Prom
   return '';
 }
 
-export function staticMeta(path: string, base: string): PageMeta {
+/**
+ * Page metadata for a static route. `products` comes from D1, so titles and
+ * descriptions list whatever the owner currently sells instead of a flavour
+ * list that has to be updated by hand in two places.
+ */
+export function staticMeta(
+  path: string,
+  base: string,
+  products: { name: string; short: string; price: number }[] = [],
+): PageMeta {
+  const flavours = flavourList(products);
   switch (path) {
     case '/':
       return {
         path: '/',
-        title: 'Handcrafted 800g Gourmet Sausages in Nairobi — Real Meat, Zero Filler',
-        description:
-          'Small-batch pork sausages made by hand in Nairobi. Classic, Chilli Honey and Cheese. Pay by M-Pesa only when your pack is packed and ready.',
-        h1: 'Handcrafted 800g Gourmet Sausages in Nairobi — Real Meat, Zero Filler',
+        title: 'Raw pork sausages in Nairobi | Perfect Bite 254',
+        description: `${flavours ? `${flavours}: raw pork sausages,` : 'Raw pork sausages,'} packed in Nairobi. Each pack is ${PACK.weightLabel}, ${PACK.countLong}. Pay by M-Pesa when your pack is ready.`,
+        h1: 'Raw pork sausages, packed in Nairobi',
         canonical: `${base}/`,
       };
     case '/order':
       return {
         path: '/order',
-        title: 'Order sausages in Nairobi — Classic, Chilli Honey, Cheese',
-        description:
-          'Pick your flavours and quantities. Same-day delivery across Nairobi, or Pickup Mtaani.',
+        title: 'Order raw pork sausages in Nairobi | Perfect Bite 254',
+        description: `Choose your packs and quantities. Each pack is ${PACK.weightLabel}, ${PACK.countLong}. Delivery across Nairobi, or Pickup Mtaani.`,
         h1: 'Order your packs',
         canonical: `${base}/order`,
       };
     case '/about':
       return {
         path: '/about',
-        title: 'About Perfect Bite 254 — made by hand, fresh every day in Nairobi',
-        description:
-          'Our own spice mix, coarse-cut meat and no fillers. Made in small batches in Nairobi.',
-        h1: 'Made by hand, fresh every day',
+        title: 'About Perfect Bite 254 | Raw sausages packed in Nairobi',
+        description: `Raw pork sausages packed in Nairobi. Each pack is ${PACK.weightLabel}, ${PACK.countLong}, and you pay by M-Pesa when your pack is ready.`,
+        h1: 'About Perfect Bite 254',
         canonical: `${base}/about`,
       };
     case '/faq':
       return {
         path: '/faq',
-        title: 'Sausage delivery in Nairobi — your questions answered',
-        description:
-          'Pack weight, shelf life, delivery estates and fees, and how paying by M-Pesa when your pack is ready works.',
+        title: 'Raw sausage questions answered | Perfect Bite 254',
+        description: `Pack weight, how many sausages are in a pack, how to cook and store raw sausages safely, delivery estates and how paying by M-Pesa when your pack is ready works.`,
         h1: 'Questions, answered',
         canonical: `${base}/faq`,
       };
     case '/contact':
       return {
         path: '/contact',
-        title: 'Talk to Perfect Bite 254 — WhatsApp and order tracking',
-        description: 'Reach the kitchen on WhatsApp, or follow your order live.',
+        title: 'Talk to Perfect Bite 254 | WhatsApp and order tracking',
+        description: 'Reach us on WhatsApp, or follow your order live.',
         h1: 'Talk to us',
         canonical: `${base}/contact`,
       };

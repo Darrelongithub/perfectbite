@@ -46,7 +46,7 @@ export async function buildBootstrap(env: Env) {
     settings: {
       whatsapp: settings.whatsapp ?? '',
       phone: settings.phone ?? '',
-      deliveryNote: settings.delivery_note ?? 'Same-day across Nairobi · order before 5 pm',
+      deliveryNote: settings.delivery_note ?? 'Nairobi delivery. The fee for your area is shown at checkout.',
       mpesaTill,
       mpesaPaybill,
       mpesaAccount,

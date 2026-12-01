@@ -4,13 +4,18 @@
  *   - `src/views/*.js`         (client render)
  *
  * Plain ES module, no DOM, no imports. Safe on the edge and in the browser.
+ *
+ * Nothing in this file names a product or a price. Flavour names, pack prices,
+ * stock and descriptions are read from D1 (`products`) exactly as the owner set
+ * them in /admin/menu, so the storefront can never drift from the catalogue.
+ * Only brand level facts live here.
  */
 
 export const BRAND = {
   name: 'Perfect Bite 254',
-  short: 'Perfect Bite',
+  short: 'Perfect Bite 254',
   tagline:
-    'Handcrafted 800g gourmet sausages, made in small batches in Nairobi. Real coarse-cut meat, zero filler, and you pay by M-Pesa only when your pack is packed.',
+    'Raw pork sausages packed in Nairobi and delivered across the city. Order online, then pay by M-Pesa when your pack is ready.',
   county: 'Nairobi County',
   country: 'KE',
   tiktok: 'https://www.tiktok.com/@perfectbite00',
@@ -19,61 +24,97 @@ export const BRAND = {
 };
 
 /**
- * The contrast section. Written as [supermarket claim, ours] so the client and
- * the server render the exact same table.
+ * Pack facts confirmed by the owner. They describe every pack in the
+ * catalogue, so they are kept in one place instead of being repeated (and
+ * slowly drifting) across the homepage, product pages and FAQs.
  */
-export const COMPARISON = [
+export const PACK = {
+  weight: '800 g',
+  weightLabel: '800 g or more',
+  count: '9 to 10',
+  countLong: 'usually 9 to 10 large sausages',
+};
+
+/** What a customer is actually buying. Rendered as a definition list. */
+export const PACK_POINTS = [
+  ['What you are buying', 'Raw pork sausages to cook at home, not cooked food.'],
+  ['Pack weight', `${PACK.weightLabel} per pack.`],
   [
-    'Rusk, soy and water bulking out the weight',
-    { label: 'What is in the pack', value: 'Coarse-cut meat, our own spice mix, nothing else' },
+    'How many sausages',
+    `${PACK.countLong}, and the exact number depends on how each one is stuffed.`,
   ],
-  [
-    'Flavour sprayed on, heat from a bottle',
-    { label: 'Chilli Honey', value: 'Real honey-chilli glaze, made in the kitchen' },
-  ],
-  ['Cheese “flavour”', { label: 'Cheese', value: 'Real melted cheese through every bite' }],
-  ['400 g, mostly air and casing', { label: 'Pack size', value: '800 g of heavy, meaty pack' }],
-  [
-    'Mass-produced in a factory, days in transit',
-    { label: 'Where it is made', value: 'Small batches, prepped by hand in Nairobi' },
-  ],
-  [
-    'Pay at the till before you know what you got',
-    { label: 'Paying', value: 'Pay by M-Pesa only when your pack is packed' },
-  ],
+  ['Where it comes from', 'Packed in Nairobi and delivered across the city.'],
+  ['How to get it', 'Rider delivery to your estate, or collection from a Pickup Mtaani point.'],
 ];
+
+/**
+ * Food safety wording. The guidance is the Food Standards Scotland / FSA
+ * advice for pork and minced meat products: cook all the way through until the
+ * middle is steaming hot with no pink meat and clear juices, which is 75 °C in
+ * the thickest part on a probe thermometer. See HANDOVER_STOREFRONT.md for the
+ * citation, and do not add figures that are not in that source.
+ */
+export const FOOD_SAFETY = {
+  short: 'Cook them all the way through, not just until they look brown.',
+  full:
+    'Cook them all the way through. The middle should be steaming hot, the juices should run clear and there should be no pink meat. If you have a probe thermometer, 75 °C in the thickest part is the target. A charred outside does not mean the middle is cooked.',
+  storage:
+    'Keep them in the fridge from the moment they arrive and cook them by the date on the pack.',
+};
 
 /**
  * Buyer FAQ. These exact strings are also emitted as FAQPage structured data,
  * so the rich result in Google matches the accordion on the page word for word.
+ *
+ * `{tokens}` are filled from the live catalogue and the configured payment rail
+ * by `src/pricing.js`. Keep a "pay when ready" question here: the checkout copy
+ * and the tracking page link back to it by name.
  */
 export const DEFAULT_FAQ = [
   [
-    'How much sausage is in a pack?',
-    'Every pack is 800 g, which is roughly 8–10 thick sausages — enough for four people as a main, or six as part of a choma spread.',
+    'What am I buying?',
+    `Raw pork sausages to cook at home, not cooked food. Each pack is ${PACK.weightLabel}, ${PACK.countLong}, and the exact number depends on how each one is stuffed.`,
   ],
   [
-    'How long do they keep, and can I freeze them?',
-    'Keep them refrigerated and cook within 3 days of delivery. They freeze well: freeze on the day they arrive and cook within 2 months, straight from frozen with a few extra minutes.',
-  ],
-  [
-    'Where do you deliver in Nairobi, and what does it cost?',
-    'We deliver to estates across Nairobi the same day, {deliveryRange}. {pickupSentence} The exact fee for your estate is shown at checkout before you order — it is the same fee the order is charged at.',
+    'How should I cook them safely?',
+    `${FOOD_SAFETY.full} ${FOOD_SAFETY.storage}`,
   ],
   [
     'How does “pay when ready” work?',
-    '{paymentSentence} Your pack ships once payment is confirmed; if it takes too long, call the help line shown on your tracking page.',
+    '{paymentSentence} Your pack is handed to the rider once payment is confirmed. If the payment takes long, use the help line shown on your tracking page.',
+  ],
+  [
+    'Where do you deliver in Nairobi, and what does it cost?',
+    'We deliver to estates across Nairobi, {deliveryRange}. {pickupSentence} The fee for your estate is shown at checkout before you order, and that is the fee your order is charged at.',
+  ],
+  [
+    'How do I grill, pan fry or bake them?',
+    'Grill over medium coals, pan fry on medium heat, or bake at 200 °C, turning them so they brown evenly. They are already seasoned, so there is no need to boil them or prick the skins. Judge them by the middle of the sausage, not by the clock.',
+  ],
+  [
+    'How should I store them?',
+    'Keep them in the fridge from the moment they arrive and cook them by the date on the pack. If you freeze them, thaw them in the fridge and then cook them all the way through.',
   ],
   [
     'Do I need an account?',
-    'No. You get a tracking link and your order number. Both work on any phone, and you can save your details on your own device if you order often.',
-  ],
-  [
-    'How do I cook them?',
-    'Grill for 6–8 minutes over medium coals, pan-fry for 8 minutes on medium heat, or bake at 200°C for 18 minutes. They are already fully seasoned, so no boiling and no piercing.',
+    'No. You get an order number and a tracking link, and both work on any phone.',
   ],
   [
     'What if something is wrong with my order?',
-    'Message us on WhatsApp with your order number. If a pack arrives damaged or wrong, we replace it.',
+    'Message us on WhatsApp with your order number and tell us what went wrong, and we will look into it with you.',
   ],
 ];
+
+/**
+ * `['Classic', 'Chilli Honey', 'Cheese & Onion']` → `'Classic, Chilli Honey and
+ * Cheese & Onion'`, built from whatever the catalogue holds right now.
+ * Renderers use it so no page has to hardcode a flavour name.
+ */
+export const flavourList = (products = []) => {
+  const names = products
+    .map((p) => String(p?.short || p?.name || '').trim())
+    .filter(Boolean);
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+};

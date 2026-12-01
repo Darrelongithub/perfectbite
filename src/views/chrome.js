@@ -88,8 +88,8 @@ export function renderFooter(route) {
   <div class="wrap cols">
     <div class="stack">
       <img src="/img/logo.png" alt="Perfect Bite 254" width="190" height="56" loading="lazy">
-      <p>Made fresh daily. Paid when it is ready.</p>
-      <p class="small muted">${esc(deliveryNote || 'Small-batch pork sausages, hand-made in Nairobi.')}</p>
+      <p>Raw pork sausages, packed in Nairobi.</p>
+      <p class="small muted">${esc(deliveryNote || 'Nairobi delivery. The fee for your area is shown at checkout.')}</p>
     </div>
     <div><h4>Shop</h4><ul>
       <li><a href="/order">Flavours &amp; packs</a></li>

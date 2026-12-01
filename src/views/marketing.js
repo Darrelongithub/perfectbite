@@ -2,9 +2,11 @@
  * Storefront landing page (`/`) and fast repeat-buyer menu (`/order`).
  *
  * Mirrors `functions/lib/seo.ts` from `src/seo-copy.js` so edge-rendered HTML
- * and client hydration stay in parity.
+ * and client hydration stay in parity. Flavour names, prices, stock and
+ * descriptions come from `/api/bootstrap`, which reads D1, so nothing here
+ * hardcodes what the kitchen sells.
  */
-import { COMPARISON, DEFAULT_FAQ } from '../seo-copy.js';
+import { DEFAULT_FAQ, PACK, PACK_POINTS, flavourList } from '../seo-copy.js';
 import { pricingTokens, paymentFromBoot, resolveFaq } from '../pricing.js';
 import { state, bag, ksh } from '../store.js';
 import { esc, icon, btn, qtyBox, productImage } from '../ui.js';
@@ -17,58 +19,56 @@ const addButton = (p, label = 'Add to bag', cls = 'go', act = 'add') =>
   p.available ? btn(act, label, cls, p.id) : btn(act, 'Sold out today', cls, p.id, 'disabled');
 
 const priceLine = (p) =>
-  `<p class="price">${ksh(p.price)} <span class="muted">for 800&nbsp;g</span></p>`;
+  `<p class="price">${ksh(p.price)} <span class="muted">per ${PACK.weight} pack</span></p>`;
+
+const servingAlt = (name) => `${name}, cooked and served (serving suggestion)`;
 
 export function heroPackCta(p) {
   if (!p) return '';
   return `<div class="row">
-    <a class="btn go" href="/order" data-cta="order">Order Your Pack</a>
+    <a class="btn go" href="/order" data-cta="order">Order your packs</a>
     ${addButton(p, `Add ${esc(p.short)} (${ksh(p.price)})`, 'line')}
   </div>`;
 }
 
-export function comparison() {
-  return `<section class="section wrap" id="difference" aria-labelledby="difference-h">
+/** Same pack facts list the edge renders: reassurance without comparisons. */
+export function packFacts() {
+  return `<section class="section wrap" id="in-the-pack" aria-labelledby="in-the-pack-h">
   <div class="head">
-    <h2 id="difference-h">Not supermarket sausages</h2>
-    <p class="muted">Same price bracket. Nothing in common.</p>
+    <h2 id="in-the-pack-h">What is in a pack</h2>
+    <p class="muted">Raw sausages, weighed and packed before they reach you.</p>
   </div>
-  <div class="compare-wrap">
-    <table class="compare">
-      <caption class="sr">Perfect Bite 254 compared with ordinary supermarket sausage packs</caption>
-      <thead><tr><th scope="col">What matters</th><th scope="col">Perfect Bite 254</th><th scope="col">Ordinary supermarket packs</th></tr></thead>
-      <tbody>${COMPARISON.map(
-        ([theirs, ours]) =>
-          `<tr><th scope="row">${esc(ours.label)}</th><td class="ours">${esc(ours.value)}</td><td class="theirs">${esc(theirs)}</td></tr>`,
-      ).join('')}</tbody>
-    </table>
-  </div>
+  <dl class="pack-facts">${PACK_POINTS.map(
+    ([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`,
+  ).join('')}</dl>
 </section>`;
 }
 
-const COOKING = [
-  ['Grill', '6–8 min over medium coals, turning once. Best for choma.'],
-  ['Pan-fry', '8 min in a dry pan on medium heat, turning every 2 minutes.'],
-  ['Bake', '18 min at 200°C on a lined tray, turning once halfway.'],
-];
-
-export function cookingGuide() {
+export const cookingGuide = () => {
+  const methods = [
+    ['Grill', 'Over medium coals, turning them so they colour evenly.'],
+    ['Pan fry', 'In a pan on medium heat, turning them as they brown.'],
+    ['Bake', 'At 200 °C on a lined tray, turning them once.'],
+  ];
   return `<section class="section wrap" id="cooking" aria-labelledby="cooking-h">
   <div class="head">
-    <h2 id="cooking-h">How to cook them: grill, pan-fry or bake</h2>
-    <p class="muted">Fully seasoned and ready to cook. No boiling, no piercing, no guessing.</p>
+    <h2 id="cooking-h">How to cook them: grill, pan fry or bake</h2>
+    <p class="muted">Cook them all the way through, not just until they look brown. They are already seasoned, so there is no need to boil them or prick the skins.</p>
   </div>
   <ol class="cook-steps">
-  ${COOKING.map(
-    ([name, text]) => `<li>
+  ${methods
+    .map(
+      ([name, text]) => `<li>
       <h3>${esc(name)}</h3>
       <p>${esc(text)}</p>
     </li>`,
-  ).join('')}
+    )
+    .join('')}
   </ol>
-  <p class="muted">Keep refrigerated and cook within 3 days, or freeze on the day it arrives and cook within 2 months.</p>
+  <p class="muted">Cook them all the way through. The middle should be steaming hot, the juices should run clear and there should be no pink meat. If you have a probe thermometer, 75 °C in the thickest part is the target. A charred outside does not mean the middle is cooked.</p>
+  <p class="muted">Keep them in the fridge from the moment they arrive and cook them by the date on the pack.</p>
 </section>`;
-}
+};
 
 export const faqList = () =>
   `<div class="faq">${FAQ()
@@ -79,9 +79,9 @@ export function closingCta() {
   const riderAreas = (state.boot?.areas ?? []).filter((a) => a.kind === 'rider');
   const minFee = riderAreas.length ? Math.min(...riderAreas.map((a) => a.fee)) : 0;
   return `<section class="section wrap center" id="order-cta">
-  <h2>Order your fresh pack</h2>
-  <p class="muted">We cook it today. You pay by M-Pesa when it is packed and ready.</p>
-  <p><a class="btn go big" href="/order" data-cta="order">Order Fresh Pack</a></p>
+  <h2>Order your packs</h2>
+  <p class="muted">Raw sausages, packed in Nairobi. You pay by M-Pesa when your pack is packed and ready.</p>
+  <p><a class="btn go big" href="/order" data-cta="order">Order your packs</a></p>
   <p class="muted">${
     riderAreas.length
       ? `Delivering to ${riderAreas.length} Nairobi estates from ${ksh(minFee)}`
@@ -94,15 +94,15 @@ function howSection() {
   return `<section class="journey waves section" id="how" aria-labelledby="how-h">
   <div class="wrap">
     <div class="head">
-      <h2 id="how-h">Nothing to pay until it’s ready</h2>
-      <p class="muted">Small-batch sausages, made in Nairobi. Most orders are packed within the hour.</p>
+      <h2 id="how-h">Nothing to pay until your pack is packed</h2>
+      <p class="muted">Four steps from your order to your kitchen.</p>
     </div>
     <div class="track-line" id="line" aria-hidden="true"><i></i></div>
     <ol>
-      <li><h3>Our own spice mix</h3><p class="muted">Made by hand in Nairobi, no fillers.</p></li>
-      <li><h3>Made fresh daily</h3><p class="muted">Order online. We cook and pack it fresh.</p></li>
-      <li><h3>Pay when ready</h3><p class="muted">${esc(copyTokens().paymentPromise)}</p></li>
-      <li><h3>Delivered to your door</h3><p class="muted">Across Nairobi, straight from our kitchen. Follow it live.</p></li>
+      <li><h3>Pick your packs</h3><p class="muted">Choose your flavours and how many packs you want.</p></li>
+      <li><h3>We pack it</h3><p class="muted">Your raw sausages are packed and set aside for dispatch. Your tracking link shows each step.</p></li>
+      <li><h3>Pay when it is packed</h3><p class="muted">${esc(copyTokens().paymentPromise)}</p></li>
+      <li><h3>Rider or pickup</h3><p class="muted">Delivered across Nairobi, or collected at a Pickup Mtaani point. Follow the order live.</p></li>
     </ol>
   </div>
 </section>`;
@@ -113,14 +113,16 @@ function hero(list, p) {
   <div class="ghost" aria-hidden="true">${esc(p.short)}</div>
   <div class="wrap">
     <div class="hero-copy">
-      <p class="promise">Order now, we cook it fresh, and you pay by M-Pesa when your pack is ready.</p>
-      <h1><span class="swap">Handcrafted 800g Gourmet Sausages in Nairobi</span> <em>— Real Meat, Zero Filler</em></h1>
-      <p class="hero-sub">Small-batch pork sausages made by hand in Nairobi. Classic, Chilli Honey and Cheese. Pay only when your pack is packed.</p>
+      <p class="promise">Order now, and pay by M-Pesa when your pack is packed.</p>
+      <h1><span class="swap">Raw pork sausages, packed in Nairobi</span></h1>
+      <p class="hero-sub">${esc(
+        `${flavourList(list) ? `${flavourList(list)}. ` : ''}Each pack is ${PACK.weightLabel}, ${PACK.countLong}. Pay only when your pack is packed.`,
+      )}</p>
       <div id="heroPack">${heroPackCta(p)}</div>
       <ul class="hero-facts">
-        <li>800&nbsp;g heavy packs</li>
-        <li>Pay only when packed</li>
-        <li>Same-day delivery in Nairobi</li>
+        <li>${PACK.weightLabel} per pack</li>
+        <li>Raw, for you to cook</li>
+        <li>Pay when it is packed</li>
       </ul>
       <div class="pager">
         <button class="icon" data-act="turn" data-arg="-1" aria-label="Previous flavour">${icon('left')}</button>
@@ -135,7 +137,7 @@ function hero(list, p) {
     </div>
     <div class="wheel" id="wheel" tabindex="0" aria-label="Plate wheel. Swipe or use the arrow keys to change flavour.">
       <div class="orbit" aria-hidden="true"></div>
-      ${list.map((x) => `<div class="plate"><span>${productImage(x.img, x.name)}</span></div>`).join('')}
+      ${list.map((x) => `<div class="plate"><span>${productImage(x.img, servingAlt(x.name))}</span></div>`).join('')}
     </div>
     <div class="flavour-pills" role="group" aria-label="Pick a flavour">${list
       .map(
@@ -148,25 +150,19 @@ function hero(list, p) {
 </section>`;
 }
 
-const BEST_FOR = {
-  chilli: 'Weekend choma, and anyone who likes heat',
-  cheese: 'Hosting, and getting children to eat well',
-  classic: 'Breakfast fry-up, and the family staple',
-};
-
 function flavourShowcase(list) {
   return `<section class="wrap" id="packs" aria-labelledby="packs-h">
-  <div class="head"><h2 id="packs-h">Three flavours, one obsession</h2>
-  <p class="muted">Every pack is 800&nbsp;g of coarse-cut pork, made by hand in Nairobi.</p></div>
+  <div class="head"><h2 id="packs-h">Our packs</h2>
+  <p class="muted">Every pack is ${PACK.weightLabel}, packed in Nairobi.</p></div>
   ${list
     .map(
       (p) => `<article class="flavour-card ${p.available ? '' : 'soldout'}" id="flavour-${esc(p.id)}">
-    <img src="${esc(p.img)}" alt="${esc(p.name)}" loading="lazy" width="640" height="480">
+    <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="640" height="480">
     <div>
       <h3><a href="/product/${esc(p.id)}">${esc(p.name)}</a></h3>
       <p>${esc(p.description)}</p>
       ${priceLine(p)}
-      <p class="muted"><strong>Best for:</strong> ${esc(BEST_FOR[p.id] ?? 'Any occasion')}</p>
+      <p class="muted"><strong>Pack:</strong> ${PACK.weightLabel}, ${PACK.countLong}</p>
       <div class="row">${addButton(p)}<a class="btn line" href="/product/${esc(p.id)}">View pack</a></div>
     </div>
   </article>`,
@@ -178,14 +174,14 @@ function flavourShowcase(list) {
 export function landingView() {
   const list = state.boot?.products ?? [];
   if (!list.length) {
-    return `<div class="wrap page"><p>Our menu is being updated. Check back shortly.</p></div>`;
+    return `<div class="wrap page"><p>Our packs are being updated. Check back shortly.</p></div>`;
   }
   state.hero = ((state.hero % list.length) + list.length) % list.length;
   const p = list[state.hero];
 
   return `
 ${hero(list, p)}
-${comparison()}
+${packFacts()}
 ${flavourShowcase(list)}
 ${howSection()}
 ${cookingGuide()}
@@ -202,23 +198,24 @@ ${closingCta()}`;
 export function orderView() {
   const list = state.boot?.products ?? [];
   if (!list.length) {
-    return `<div class="wrap page"><p>Our menu is being updated. Check back shortly.</p></div>`;
+    return `<div class="wrap page"><p>Our packs are being updated. Check back shortly.</p></div>`;
   }
   const inBag = bag.count();
 
   return `<div class="wrap page" id="order">
   <header>
     <h1>Order your packs</h1>
-    <p class="muted">Pick your flavours and quantities. Same-day delivery across Nairobi, or Pickup Mtaani.</p>
+    <p class="muted">Choose your packs and quantities. Each pack is ${PACK.weightLabel}, ${PACK.countLong}. Delivery across Nairobi, or Pickup Mtaani.</p>
   </header>
   <div class="order-grid">${list
     .map((p) => {
       const q = state.orderQty[p.id] ?? 1;
       return `<article class="order-card ${p.available ? '' : 'soldout'}">
-    <img src="${esc(p.img)}" alt="${esc(p.name)}" loading="lazy" width="480" height="360">
+    <img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}" loading="lazy" width="480" height="360">
     <h2><a href="/product/${esc(p.id)}">${esc(p.name)}</a></h2>
     ${priceLine(p)}
-    <p class="muted">${esc(p.desc || p.description || '')}</p>
+    <p class="muted">${esc(p.description || '')}</p>
+    <p class="muted small">${PACK.weightLabel}, ${PACK.countLong}</p>
     ${
       p.available
         ? `<div class="row">
@@ -237,7 +234,7 @@ export function orderView() {
         ? `<a class="btn go big" href="/checkout">Checkout · ${inBag} item${inBag === 1 ? '' : 's'}</a>`
         : '<span class="muted">Add a pack to continue.</span>'
     }
-    <a class="link" href="/">Why our packs are different</a>
+    <a class="link" href="/">What is in a pack</a>
   </div>
 </div>`;
 }

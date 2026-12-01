@@ -308,12 +308,12 @@ export const normaliseOrderId = (value) => {
 };
 
 export const STATUS = [
-  ['Order received', 'The kitchen has your ticket.', 'We’ve got your order'],
-  ['Cooking and packing', 'In the pan right now.', 'Cooking fresh now'],
+  ['Order received', 'We have your order.', 'We’ve got your order'],
+  ['Packing your order', 'Your sausages are being packed now.', 'Packing now'],
   ['Pack ready, pay now', 'Pay by M-Pesa to release your pack.', 'Your pack is ready'],
   ['Payment confirmed', 'Your receipt is locked to this order.', 'Paid. Thank you.'],
   ['Out for delivery', 'Your rider is on the way.', 'On its way to you'],
-  ['Delivered', 'Enjoy your food.', 'Delivered'],
+  ['Delivered', 'Your order is delivered.', 'Delivered'],
 ];
 
 export { KEY };

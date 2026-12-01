@@ -56,7 +56,7 @@ INSERT OR IGNORE INTO settings (key, value, is_public, updated_at) VALUES
   ('mpesa_pochi',        '',                                            1, 1730000000000),
   ('help_phone',         '',                                            1, 1730000000000),
   ('expected_minutes',  '90',                                          1, 1730000000000),
-  ('delivery_note',     'Same-day across Nairobi · order before 5 pm', 1, 1730000000000);
+  ('delivery_note',     'Nairobi delivery. The fee for your area is shown at checkout.', 1, 1730000000000);
 
 -- 4. First real order becomes PB-1001 on a fresh database
 INSERT OR IGNORE INTO counters (name, value) VALUES ('order_seq', 1000);

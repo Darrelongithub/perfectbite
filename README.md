@@ -1,10 +1,11 @@
 # Perfect Bite 254
 
 The production storefront and back-of-house operating system for
-**Perfect Bite 254** — small-batch gourmet sausages made daily in Nairobi and
-run end-to-end from a phone.
+**Perfect Bite 254**, which packs raw pork sausages in Nairobi and runs the
+whole business end to end from a phone.
 
-`perfectbite.co.ke` · Cloudflare Pages + Pages Functions + D1 · **Node `>=22.12.0`**
+Public origin is configured with `SITE_URL` (see `HANDOVER_STOREFRONT.md`) ·
+Cloudflare Pages + Pages Functions + D1 · **Node `>=22.12.0`**
 
 ---
 

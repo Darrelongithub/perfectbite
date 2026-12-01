@@ -81,7 +81,7 @@ async function refreshPublicData() {
 
 function pageTitle(r) {
   if (r.name === 'home') {
-    return 'Handcrafted 800g Gourmet Sausages in Nairobi — Real Meat, No Filler';
+    return 'Raw pork sausages in Nairobi';
   }
   const name = TITLES[r.name] ?? 'Perfect Bite 254';
   return `${name} · Perfect Bite 254`;
@@ -1227,7 +1227,7 @@ const FORM = {
         .forEach((k) => (state.drafts[k] = ''));
       state.errors = {};
       go(`/track/${order.id}?t=${encodeURIComponent(order.trackingToken)}`);
-      toast('Order placed. We’ll cook it fresh and ask for M-Pesa when it’s ready.');
+      toast('Order placed. We will pack it and ask for M-Pesa when it is ready.');
     } catch (err) {
       if (placeBtn) placeBtn.disabled = false;
       form.querySelectorAll('button').forEach((b) => (b.disabled = false));

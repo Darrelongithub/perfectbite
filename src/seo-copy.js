@@ -5,17 +5,20 @@
  *
  * Plain ES module, no DOM, no imports. Safe on the edge and in the browser.
  *
- * Nothing in this file names a product or a price. Flavour names, pack prices,
- * stock and descriptions are read from D1 (`products`) exactly as the owner set
- * them in /admin/menu, so the storefront can never drift from the catalogue.
- * Only brand level facts live here.
+ * Nothing in this file names a product, a price or a meat. Flavour names, pack
+ * prices, stock and descriptions are read from D1 (`products`) exactly as the
+ * owner set them in /admin/menu, so the storefront can never drift from the
+ * catalogue. Only brand level facts live here.
  */
+
+/** What the business sells, in one phrase. No meat is claimed anywhere. */
+export const RAW_SAUSAGES = 'Raw sausages';
 
 export const BRAND = {
   name: 'Perfect Bite 254',
   short: 'Perfect Bite 254',
   tagline:
-    'Raw pork sausages packed in Nairobi and delivered across the city. Order online, then pay by M-Pesa when your pack is ready.',
+    'Raw sausages packed in Nairobi and delivered across the city. Order online, then pay by M-Pesa when your pack is ready.',
   county: 'Nairobi County',
   country: 'KE',
   tiktok: 'https://www.tiktok.com/@perfectbite00',
@@ -32,12 +35,12 @@ export const PACK = {
   weight: '800 g',
   weightLabel: '800 g or more',
   count: '9 to 10',
-  countLong: 'usually 9 to 10 large sausages',
+  countLong: 'typically 9 to 10 large sausages',
 };
 
 /** What a customer is actually buying. Rendered as a definition list. */
 export const PACK_POINTS = [
-  ['What you are buying', 'Raw pork sausages to cook at home, not cooked food.'],
+  ['What you are buying', 'Raw sausages to cook at home, not cooked food.'],
   ['Pack weight', `${PACK.weightLabel} per pack.`],
   [
     'How many sausages',
@@ -48,10 +51,11 @@ export const PACK_POINTS = [
 ];
 
 /**
- * Food safety wording. The guidance is the Food Standards Scotland / FSA
- * advice for pork and minced meat products: cook all the way through until the
- * middle is steaming hot with no pink meat and clear juices, which is 75 °C in
- * the thickest part on a probe thermometer. See HANDOVER_STOREFRONT.md for the
+ * Food safety wording. The guidance is the Food Standards Scotland / FSA advice
+ * for meat that has to be cooked right through (pork, poultry, and minced or
+ * skewered products such as sausages): cook all the way through until the middle
+ * is steaming hot with no pink meat and clear juices, which is 75 °C in the
+ * thickest part on a probe thermometer. See HANDOVER_STOREFRONT.md for the
  * citation, and do not add figures that are not in that source.
  */
 export const FOOD_SAFETY = {
@@ -84,7 +88,7 @@ export const servingAlt = (name) => `${name}. Serving suggestion, the sausages c
 export const DEFAULT_FAQ = [
   [
     'What am I buying?',
-    `Raw pork sausages to cook at home, not cooked food. Each pack is ${PACK.weightLabel}, ${PACK.countLong}, and the exact number depends on how each one is stuffed.`,
+    `Raw sausages to cook at home, not cooked food. Each pack is ${PACK.weightLabel}, ${PACK.countLong}, and the exact number depends on how each one is stuffed.`,
   ],
   [
     'How should I cook them safely?',

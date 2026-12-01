@@ -65,7 +65,6 @@ export function productView(id) {
         <li><span>What it is</span><b>Raw sausages, for you to cook</b></li>
         <li><span>Pack size</span><b>${PACK.weightLabel}</b></li>
         <li><span>How many</span><b>${PACK.countLong}</b></li>
-        <li><span>Meat</span><b>${esc(p.meat)}</b></li>
         <li><span>Ways to cook</span><b>Grill, pan fry or bake</b></li>
         <li><span>Payment</span><b>${esc(pay.paymentShort)}</b></li>
         <li><span>Availability</span><b>${p.available ? 'In stock, ready for dispatch' : 'Sold out today'}</b></li>
@@ -92,7 +91,7 @@ export const aboutView = () => `<div class="wrap page">
   <header><h1>About Perfect Bite 254</h1></header>
   <div class="cols2">
     <div class="stack" style="font-size:22px">
-      <p>Perfect Bite 254 packs raw pork sausages in Nairobi. You cook them at home, the way you like them.</p>
+      <p>Perfect Bite 254 packs raw sausages in Nairobi. You cook them at home, the way you like them.</p>
       <p>Every pack is ${PACK.weightLabel}, ${PACK.countLong}. The number in a pack depends on how each sausage is stuffed, so we describe packs by weight rather than promising an exact count.</p>
       <p>You order online without an account. Your order number and tracking link show each step, from the pack being packed to the rider leaving with it, and you pay by M-Pesa when your pack is ready.</p>
       <p>Cook them all the way through. The middle should be steaming hot, the juices should run clear and there should be no pink meat. If you have a probe thermometer, 75 °C in the thickest part is the target.</p>

@@ -2,6 +2,8 @@
  * Types for `seo-copy.js`, which is plain JS so it can be imported directly by
  * both the Cloudflare Pages Function and the browser bundle.
  */
+export declare const RAW_SAUSAGES: string;
+
 export declare const BRAND: {
   name: string;
   short: string;

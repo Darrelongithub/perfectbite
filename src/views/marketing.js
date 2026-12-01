@@ -6,7 +6,15 @@
  * descriptions come from `/api/bootstrap`, which reads D1, so nothing here
  * hardcodes what the kitchen sells.
  */
-import { DEFAULT_FAQ, PACK, PACK_POINTS, SERVING_NOTE, flavourList, servingAlt } from '../seo-copy.js';
+import {
+  DEFAULT_FAQ,
+  PACK,
+  PACK_POINTS,
+  SERVING_NOTE,
+  flavourList,
+  RAW_SAUSAGES,
+  servingAlt,
+} from '../seo-copy.js';
 import { pricingTokens, paymentFromBoot, resolveFaq } from '../pricing.js';
 import { state, bag, ksh } from '../store.js';
 import { esc, icon, btn, qtyBox, productImage } from '../ui.js';
@@ -112,7 +120,7 @@ function hero(list, p) {
   <div class="wrap">
     <div class="hero-copy">
       <p class="promise">Order now, and pay by M-Pesa when your pack is packed.</p>
-      <h1><span class="swap">Raw pork sausages, packed in Nairobi</span></h1>
+      <h1><span class="swap">${esc(RAW_SAUSAGES)}, packed in Nairobi</span></h1>
       <p class="hero-sub">${esc(
         `${flavourList(list) ? `${flavourList(list)}. ` : ''}Each pack is ${PACK.weightLabel}, ${PACK.countLong}. Pay only when your pack is packed.`,
       )}</p>

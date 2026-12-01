@@ -71,7 +71,7 @@ function assertWellFormedXml(xml, label) {
 /* -------------------------------------------------------------------------- */
 
 const PUBLIC_PAGES = [
-  { path: '/', h1: /Raw pork sausages/i, label: 'home', minWords: 200 },
+  { path: '/', h1: /Raw\b.*sausages/i, label: 'home', minWords: 200 },
   { path: '/order', h1: /Order your packs/i, label: 'order', minWords: 120 },
   { path: '/about', h1: /About Perfect Bite 254/i, label: 'about', minWords: 80 },
   { path: '/faq', h1: /Questions, answered/i, label: 'faq', minWords: 120 },

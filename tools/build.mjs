@@ -35,8 +35,8 @@ function shell(css, js) {
   rendered at the edge (functions/lib/render.ts). Private routes (/staff,
   /admin, /checkout, /track/*) ship this shell directly with noindex + no-store.
 -->
-<meta name="description" content="Raw pork sausages, packed in Nairobi. Order online, and pay by M-Pesa when your pack is ready.">
-<title>Perfect Bite 254 | Raw pork sausages in Nairobi</title>
+<meta name="description" content="Raw sausages, packed in Nairobi. Order online, and pay by M-Pesa when your pack is ready.">
+<title>Perfect Bite 254 | Raw sausages in Nairobi</title>
 <noscript></noscript>
 <link rel="preload" href="/fonts/zilla-slab-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
@@ -44,7 +44,7 @@ function shell(css, js) {
 <link rel="icon" href="/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="/favicon.png">
 <meta property="og:title" content="Perfect Bite 254">
-<meta property="og:description" content="Raw pork sausages, packed in Nairobi. You pay by M-Pesa when your pack is ready.">
+<meta property="og:description" content="Raw sausages, packed in Nairobi. You pay by M-Pesa when your pack is ready.">
 <meta property="og:image" content="/img/classic.jpg">
 <meta property="og:type" content="website">
 </head>

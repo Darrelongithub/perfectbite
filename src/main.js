@@ -81,7 +81,7 @@ async function refreshPublicData() {
 
 function pageTitle(r) {
   if (r.name === 'home') {
-    return 'Raw pork sausages in Nairobi';
+    return 'Raw sausages in Nairobi';
   }
   const name = TITLES[r.name] ?? 'Perfect Bite 254';
   return `${name} · Perfect Bite 254`;

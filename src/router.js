@@ -100,7 +100,7 @@ export function hashToPath(hash) {
 }
 
 export const TITLES = {
-  home: 'Raw pork sausages in Nairobi',
+  home: 'Raw sausages in Nairobi',
   order: 'Order your packs',
   product: 'Pack',
   checkout: 'Checkout',

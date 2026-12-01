@@ -13,6 +13,7 @@
  */
 import { state, ksh, clock, since } from '../store.js';
 import { esc, icon, btn, field, productImage } from '../ui.js';
+import { PACK } from '../seo-copy.js';
 
 const toggle = (act, arg, on, yes, no, label) =>
   `<button type="button" class="switch" data-act="${act}" data-arg="${esc(arg)}" aria-pressed="${on}" aria-label="${esc(
@@ -468,7 +469,7 @@ export function ownerMenu(data = {}) {
             ${productImage(p.img, '', 'width="84" height="84"')}
             <div class="stack" style="align-items:stretch">
               <div class="row between" style="flex-wrap:wrap;gap:8px">
-                <span class="badge">${ksh(p.price)} · 800 g</span>
+                <span class="badge">${ksh(p.price)} · ${PACK.weightLabel}</span>
                 <a class="link small" href="/admin/pricing">Change price →</a>
               </div>
               <div class="form-grid">

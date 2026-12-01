@@ -22,7 +22,8 @@ What changed instead is where the storefront gets its facts from:
 | --- | --- | --- |
 | Home headline and subtitle | Hardcoded "Handcrafted 800g Gourmet Sausages", "Classic, Chilli Honey and Cheese", "Real Meat, Zero Filler" | Category headline, then the live `short` labels from D1 |
 | `<title>` / meta description | Hardcoded flavour list | `flavourList(products)` built from D1 on every render |
-| Product cards, pack facts list | Named "Best for" pairings written per product id | Product `description`, `meat`, `price` and `stock` from D1 |
+| Product cards, pack facts list | Named "Best for" pairings written per product id | Product `description`, `price` and `stock` from D1 |
+| Meat in the copy | Every page said "raw pork sausages" | Every page now says "raw sausages" (`RAW_SAUSAGES`). No meat is claimed, here or in structured data |
 | Comparison table | Six invented claims about supermarkets | Removed |
 | Seeds | `INSERT OR IGNORE` product rows | Left exactly as they were, product rows untouched |
 
@@ -33,10 +34,38 @@ now seed "Nairobi delivery. The fee for your area is shown at checkout."
 An existing deployment keeps whatever the owner has saved, because the seed is
 `INSERT OR IGNORE`.
 
-### Owner action, not code
+### Owner action for live data
 
-The confirmed catalogue should be verified in `/admin/menu` (no code change and no
-migration needed):
+**No database was written to.** The rows in `migrations/seeds/0002_prod_seed.sql`
+are `INSERT OR IGNORE`, so they only create a catalogue on a brand new database;
+existing rows, and anything edited in `/admin/menu`, are untouched.
+
+The prod seed defaults were aligned with the confirmed packs (names, shorts and
+prices only; descriptions were left exactly as they were):
+Classic Sausage 1,100, Chilli Honey Heat 1,100, Cheese & Onion Sausage 1,300.
+
+If the live catalogue still shows the older seeded names ("Classic Pork", "Spicy
+Chilli Pork", "Cheese & Herb Pork") or the older prices (1,150 and 1,250), update
+them in `/admin/menu`. That path preserves ids, URLs and historical order
+snapshots, because `order_items` keeps its own name and price copy.
+
+For an owner who prefers SQL, this is the narrowest statement that does the same
+thing. Review it with the owner before running it, and note that it is not in the
+repository on purpose, so no deploy or migration can apply it by accident:
+
+```sql
+-- Review before use. Only touches the three known ids and only these columns.
+UPDATE products SET name = 'Classic Sausage',       short = 'Classic',        price = 1100 WHERE id = 'classic';
+UPDATE products SET name = 'Chilli Honey Heat',     short = 'Chilli Honey',   price = 1100 WHERE id = 'chilli';
+UPDATE products SET name = 'Cheese & Onion Sausage', short = 'Cheese & Onion', price = 1300 WHERE id = 'cheese';
+```
+
+### Confirmed packs
+
+Each pack is 800 g or more of large, choma style sausages, typically 9 to 10
+sausages, and the exact number depends on how each one is stuffed. That wording is
+`PACK` and `PACK_POINTS` in `src/seo-copy.js`, used by every page, so the claim
+cannot drift:
 
 | id | Confirmed name | Confirmed price |
 | --- | --- | --- |
@@ -60,7 +89,7 @@ rewritten by the owner in `/admin/menu`:
 - `cheese`: "Pockets of aged cheddar, fresh thyme and cracked pepper. Melts
   cleanly from the inside."
 
-Until the recipe is confirmed, a neutral description (for example "Raw pork
+Until the recipe is confirmed, a neutral description (for example "Raw
 sausages, seasoned and packed in Nairobi.") is safer than named ingredients.
 
 ### Durable follow-up (schema change, deliberately not done here)
@@ -87,8 +116,14 @@ rewritten on that basis:
   confirmed". Status numbers, ids and staff transitions are unchanged.
 - Availability reads "In stock, ready for dispatch" instead of "In stock —
   same-day delivery".
-- Structured data sets `category: "Raw pork sausages"` and describes the business
-  as a `FoodEstablishment` selling raw packs, not a restaurant cooking an order.
+- Structured data sets `category: "Raw sausages"` and describes the business as a
+  `FoodEstablishment` selling raw packs, not a restaurant cooking an order.
+- **No page claims a meat.** The home h1 is "Raw sausages, packed in Nairobi", the
+  Product schema category is "Raw sausages", and the product page has no meat row.
+  The `meat` column still exists in D1 and is still accepted by the admin product
+  API, but the storefront does not print it, so a wrong or out of date value cannot
+  reach a customer. If the owner wants the meat shown per pack later, that is a
+  display decision to make deliberately, not something the copy assumes.
 - Product page facts now open with "What it is: Raw sausages, for you to cook".
 
 Payment wording was not changed in behaviour. The only edits in `src/pricing.js`
@@ -96,6 +131,28 @@ are prose: one em dash became a comma. Agent 2's payment rail logic, prompts,
 receipts and statuses are untouched.
 
 ---
+
+## 2.4 What the owner can change without a deploy
+
+Everything a customer reads about a specific pack is owned by the database, not by
+this branch's code:
+
+| Customer sees | Owner edits | Where |
+| --- | --- | --- |
+| Pack name, short label, description, photo, sort order, in stock / sold out | `products` row | `/admin/menu` |
+| Pack price | `products.price` | `/admin/pricing` |
+| Delivery areas and fees | `areas` | `/admin/pricing` |
+| Delivery note under the basket | `settings.delivery_note` | `/admin/settings` |
+| WhatsApp and phone, M-Pesa details, help line | `settings` | `/admin/settings` |
+| Greeting / open for orders | `settings.offline` | `/admin/settings` |
+
+Still in code, in one file, `src/seo-copy.js`: the pack facts (800 g or more,
+typically 9 to 10 large sausages), the serving suggestion note, the cooking
+guidance and the default FAQ answers. They are the same words on every page, so a
+correction is a one line edit to `PACK`, `SERVING_NOTE` or `FOOD_SAFETY` and a
+rebuild. Moving them into `/admin/settings` is possible, but that page is Agent 2's
+payment and readiness surface, so it is left for a deliberate follow up rather
+than a change inside this copy pass.
 
 ## 3. Food safety wording and its source
 
@@ -140,7 +197,7 @@ the copy follows the Food Standards Scotland figure only.
 
 | Removed | Why | Replacement |
 | --- | --- | --- |
-| "Real Meat, Zero Filler", "no fillers" | Unverifiable product claim | "Raw pork sausages, packed in Nairobi" |
+| "Real Meat, Zero Filler", "no fillers" | Unverifiable product claim | "Raw sausages, packed in Nairobi" |
 | "Not supermarket sausages" comparison table | Unsupported competitor comparison | "What is in a pack" facts list |
 | "Most orders are packed within the hour" | No confirmed turnaround | "Your sausages are packed and set aside for dispatch" |
 | "Same-day delivery", "order before 5 pm" | Unconfirmed delivery promise | "Delivered across Nairobi. The fee for your estate is shown at checkout" |
@@ -319,9 +376,11 @@ The new suite (`tests/storefront-copy.test.mjs`) locks in:
   meat" check and the 75 °C figure, with no minutes-based promise;
 - every live product appears on `/order` and its own page with the D1 name, price
   and stock state, and Product JSON-LD matches D1;
+- the home h1, title and Product category say "raw sausages" and no page names a
+  meat, so nothing the storefront prints can be wrong about what is in the pack;
 - the home meta description follows `flavourList(products)`, proving a renamed
   flavour updates the metadata;
-- pack facts (800 g or more, usually 9 to 10) appear consistently;
+- pack facts (800 g or more, typically 9 to 10) appear consistently;
 - no em or en dash reaches the customer in storefront copy, the brand is always
   "Perfect Bite 254", and prices are `KSh` with a non-breaking space;
 - no invented `aggregateRating`, `geo` or opening hours in structured data;
@@ -346,7 +405,9 @@ is correct behaviour and out of scope to relax.
 ## 9. Open questions for the owner
 
 1. Confirm the three live products in `/admin/menu` (name, price, stock) against
-   Classic 1,100, Chilli Honey Heat 1,100, Cheese & Onion 1,300.
+   Classic Sausage 1,100, Chilli Honey Heat 1,100, Cheese & Onion Sausage 1,300.
+   The `meat` column still says `Pork` for all three, but it is not displayed or
+   claimed anywhere, so it does not need to be right before launch.
 2. Confirm or replace the seeded ingredient descriptions listed in section 1.
 3. What is the real shelf life, storage temperature and freezing limit? Needed for
    the pack label before the copy can say anything more specific than "by the date

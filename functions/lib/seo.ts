@@ -26,6 +26,7 @@ import {
   PACK_POINTS,
   SERVING_NOTE,
   flavourList,
+  RAW_SAUSAGES,
   servingAlt,
 } from '../../src/seo-copy.js';
 import { pricingTokens, resolveFaq } from '../../src/pricing.js';
@@ -98,7 +99,7 @@ export function productLd(base: string, products: ProductRow[]) {
     sku: `PB254-${p.id.toUpperCase()}`,
     brand: { '@type': 'Brand', name: BRAND.name },
     weight: { '@type': 'QuantitativeValue', value: 800, unitCode: 'GRM' },
-    category: 'Raw pork sausages',
+    category: RAW_SAUSAGES,
     offers: {
       '@type': 'Offer',
       url: `${base}/product/${p.id}`,
@@ -498,7 +499,7 @@ export async function renderStaticPage(ctx: RenderContext, meta: PageMeta): Prom
     return `<div class="wrap page"><header><h1>${esc(meta.h1)}</h1></header>
       <div class="cols2">
         <div class="stack">
-          <p class="lede">Perfect Bite 254 packs raw pork sausages in Nairobi. You cook them at home, the way you like them.</p>
+          <p class="lede">Perfect Bite 254 packs raw sausages in Nairobi. You cook them at home, the way you like them.</p>
           <p>Every pack is ${PACK.weightLabel}, ${PACK.countLong}. The number in a pack depends on how each sausage is stuffed, so we describe packs by weight rather than promising an exact count.</p>
           <p>You order online without an account. Your order number and tracking link show each step, from the pack being packed to the rider leaving with it, and you pay by M-Pesa when your pack is ready.</p>
           <p>${FOOD_SAFETY.full} ${FOOD_SAFETY.storage}</p>
@@ -542,15 +543,15 @@ export function staticMeta(
     case '/':
       return {
         path: '/',
-        title: 'Raw pork sausages in Nairobi | Perfect Bite 254',
-        description: `${flavours ? `${flavours}: raw pork sausages,` : 'Raw pork sausages,'} packed in Nairobi. Each pack is ${PACK.weightLabel}, ${PACK.countLong}. Pay by M-Pesa when your pack is ready.`,
-        h1: 'Raw pork sausages, packed in Nairobi',
+        title: `${RAW_SAUSAGES} in Nairobi | Perfect Bite 254`,
+        description: `${flavours ? `${flavours}: ` : ''}raw sausages, packed in Nairobi. Each pack is ${PACK.weightLabel}, ${PACK.countLong}. Pay by M-Pesa when your pack is ready.`,
+        h1: `${RAW_SAUSAGES}, packed in Nairobi`,
         canonical: `${base}/`,
       };
     case '/order':
       return {
         path: '/order',
-        title: 'Order raw pork sausages in Nairobi | Perfect Bite 254',
+        title: `Order raw sausages in Nairobi | Perfect Bite 254`,
         description: `Choose your packs and quantities. Each pack is ${PACK.weightLabel}, ${PACK.countLong}. Delivery across Nairobi, or Pickup Mtaani.`,
         h1: 'Order your packs',
         canonical: `${base}/order`,
@@ -558,8 +559,8 @@ export function staticMeta(
     case '/about':
       return {
         path: '/about',
-        title: 'About Perfect Bite 254 | Raw sausages packed in Nairobi',
-        description: `Raw pork sausages packed in Nairobi. Each pack is ${PACK.weightLabel}, ${PACK.countLong}, and you pay by M-Pesa when your pack is ready.`,
+        title: `About Perfect Bite 254 | ${RAW_SAUSAGES} packed in Nairobi`,
+        description: `${RAW_SAUSAGES} packed in Nairobi. Each pack is ${PACK.weightLabel}, ${PACK.countLong}, and you pay by M-Pesa when your pack is ready.`,
         h1: 'About Perfect Bite 254',
         canonical: `${base}/about`,
       };

@@ -1,6 +1,6 @@
 -- =====================================================================
 -- Perfect Bite 254 · Production seed
---   Seeds the live pork sausage catalogue, Nairobi delivery areas +
+--   Seeds the live sausage catalogue, Nairobi delivery areas +
 --   Pickup Mtaani, default business settings, and order counter.
 --   Contains NO fake orders or sample staff accounts. Safe to re-run.
 -- =====================================================================
@@ -9,9 +9,9 @@
 INSERT OR IGNORE INTO products
   (id, name, short, meat, price, description, img, stock, tone, position, created_at, updated_at)
 VALUES
-  ('classic', 'Classic Pork',       'Classic', 'Pork', 1100, 'Clean pork cut, cracked black pepper, sea salt and warm nutmeg. Easy on every plate.',       '/img/classic.jpg', 1, '#5C1F1A', 0, 1730000000000, 1730000000000),
-  ('chilli',  'Spicy Chilli Pork',  'Chilli',  'Pork', 1150, 'Bird''s eye chilli folded into coarse-cut pork. Slow, steady warmth — built for the grill.', '/img/chilli.jpg',  1, '#8C2F1C', 1, 1730000000000, 1730000000000),
-  ('cheese',  'Cheese & Herb Pork', 'Cheese',  'Pork', 1250, 'Pockets of aged cheddar, fresh thyme and cracked pepper. Melts cleanly from the inside.',    '/img/cheese.jpg',  1, '#B8832A', 2, 1730000000000, 1730000000000);
+  ('classic', 'Classic Sausage',      'Classic',       'Pork', 1100, 'Clean pork cut, cracked black pepper, sea salt and warm nutmeg. Easy on every plate.',       '/img/classic.jpg', 1, '#5C1F1A', 0, 1730000000000, 1730000000000),
+  ('chilli',  'Chilli Honey Heat',    'Chilli Honey',  'Pork', 1100, 'Bird''s eye chilli folded into coarse-cut pork. Slow, steady warmth — built for the grill.', '/img/chilli.jpg',  1, '#8C2F1C', 1, 1730000000000, 1730000000000),
+  ('cheese',  'Cheese & Onion Sausage','Cheese & Onion','Pork', 1300, 'Pockets of aged cheddar, fresh thyme and cracked pepper. Melts cleanly from the inside.',    '/img/cheese.jpg',  1, '#B8832A', 2, 1730000000000, 1730000000000);
 
 INSERT OR IGNORE INTO meats (name, live, position, updated_at) VALUES
   ('Pork', 1, 0, 1730000000000);

@@ -28,7 +28,12 @@ import {
   normaliseOrigin,
   resolvePublicOrigin,
 } from '../src/site-url.js';
-import { PACK, PACK_POINTS, flavourList } from '../src/seo-copy.js';
+import {
+  PACK,
+  PACK_POINTS,
+  flavourList,
+  RAW_SAUSAGES,
+} from '../src/seo-copy.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = process.env.PB_BASE ?? 'http://127.0.0.1:8788';
@@ -155,7 +160,12 @@ describe('the storefront sells raw sausage, not cooked food', () => {
   test('pages say what the customer is buying and how to cook it safely', async () => {
     const { text } = await get('/faq');
     const visible = textOf(text);
-    assert.match(visible, /raw pork sausages to cook at home/i, 'the FAQ must say the packs are raw');
+    assert.match(visible, /raw sausages to cook at home/i, 'the FAQ must say the packs are raw');
+    assert.doesNotMatch(
+      visible,
+      /\b(pork|beef|chicken|goat|mutton|lamb)\b/i,
+      'the FAQ must not claim a meat the owner has not confirmed',
+    );
     assert.match(visible, /steaming hot/i, 'the food-safety check must be stated');
     assert.match(visible, /no pink meat/i, 'the food-safety check must be stated');
     assert.match(visible, /75 °C/, 'thermometer guidance must be stated');
@@ -240,9 +250,36 @@ describe('the storefront presents whatever the admin catalogue holds', () => {
     );
     assert.match(
       tag(text, /<h1[^>]*>([\s\S]*?)<\/h1>/),
-      /Raw pork sausages/i,
+      /^Raw sausages, packed in Nairobi$/i,
       'the home h1 must describe the category, not a flavour list',
     );
+  });
+
+  test('the copy says raw sausages and never claims a meat', async () => {
+    const products = await liveProducts();
+    const home = await get('/');
+    const h1 = tag(home.text, /<h1[^>]*>([\s\S]*?)<\/h1>/).replace(/&amp;/g, '&').trim();
+    assert.equal(h1, `${RAW_SAUSAGES}, packed in Nairobi`, 'the home h1 must not pick a meat');
+    assert.ok(
+      tag(home.text, /<title>([\s\S]*?)<\/title>/).startsWith(`${RAW_SAUSAGES} in Nairobi`),
+      'the home title must not pick a meat',
+    );
+
+    const product = jsonLdBlocks(home.text).find((b) => b['@type'] === 'Product');
+    assert.equal(product.category, RAW_SAUSAGES, 'Product schema must say raw sausages, not a meat');
+
+    for (const path of ['/', '/order', '/about']) {
+      const page = await get(path);
+      const visible = withoutCatalogueText(textOf(page.text), products);
+      assert.ok(
+        !/\b(pork|beef|chicken|goat|mutton|lamb|turkey)\b/i.test(visible),
+        `${path} claims a meat; say raw sausages and let the owner confirm the rest`,
+      );
+    }
+
+    const first = products[0];
+    const page = await get(`/product/${first.id}`);
+    assert.ok(!/<dt>\s*Meat\s*<\/dt>/i.test(page.text), 'the product page must not print a meat row');
   });
 
   test('the pack facts are stated once and consistently', async () => {
@@ -311,7 +348,7 @@ describe('the copy reads like English, not like a landing-page generator', () =>
     assert.equal(business.servesCuisine, 'Kenyan');
     const products = jsonLdBlocks(text).filter((b) => b['@type'] === 'Product');
     for (const p of products) {
-      assert.equal(p.category, 'Raw pork sausages', 'products must be described as raw sausages');
+      assert.equal(p.category, RAW_SAUSAGES, 'products must be described as raw sausages');
       assert.equal(p.aggregateRating, undefined, 'no invented reviews');
     }
   });

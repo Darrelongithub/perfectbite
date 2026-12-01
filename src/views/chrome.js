@@ -3,6 +3,7 @@
  * Re-rendered whenever the route or shopping bag changes.
  */
 import { state, bag, theme, ksh, plural } from '../store.js';
+import { RAW_SAUSAGES } from '../seo-copy.js';
 import { $, esc, icon } from '../ui.js';
 
 const NAV = [
@@ -88,7 +89,7 @@ export function renderFooter(route) {
   <div class="wrap cols">
     <div class="stack">
       <img src="/img/logo.png" alt="Perfect Bite 254" width="190" height="56" loading="lazy">
-      <p>Raw pork sausages, packed in Nairobi.</p>
+      <p>${esc(RAW_SAUSAGES)}, packed in Nairobi.</p>
       <p class="small muted">${esc(deliveryNote || 'Nairobi delivery. The fee for your area is shown at checkout.')}</p>
     </div>
     <div><h4>Shop</h4><ul>

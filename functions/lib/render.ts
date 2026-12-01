@@ -163,7 +163,6 @@ export async function renderProductPage(
       <dt>What it is</dt><dd>Raw sausages, for you to cook</dd>
       <dt>Pack size</dt><dd>${PACK.weightLabel}</dd>
       <dt>How many</dt><dd>${PACK.countLong}</dd>
-      <dt>Meat</dt><dd>${esc(product.meat)}</dd>
       <dt>Ways to cook</dt><dd>Grill, pan fry or bake</dd>
       <dt>Availability</dt><dd>${pub.available ? 'In stock, ready for dispatch' : 'Sold out today'}</dd>
     </dl>

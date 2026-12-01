@@ -136,7 +136,7 @@ export function ownerToday(data = {}) {
         (data.flavours ?? [])
           .map(
             (f) =>
-              `<div class="bar"><span>${esc(f.name.replace(' Pork Sausage', ''))}</span><span><i style="display:block;width:${(f.packs / flavourMax) * 100}%"></i></span><b class="num">${f.packs}</b></div>`,
+              `<div class="bar"><span>${esc(f.name.replace(/\s*Sausage$/i, ''))}</span><span><i style="display:block;width:${(f.packs / flavourMax) * 100}%"></i></span><b class="num">${f.packs}</b></div>`,
           )
           .join('') || '<p class="muted">No packs sold yet.</p>'
       }

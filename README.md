@@ -4,7 +4,14 @@ The production storefront and back-of-house operating system for
 **Perfect Bite 254** — small-batch gourmet sausages made daily in Nairobi and
 run end-to-end from a phone.
 
-`perfectbite.co.ke` · Cloudflare Pages + Pages Functions + D1 · **Node `>=22.12.0`**
+Live at `https://perfectbite.pages.dev` · Cloudflare Pages + Pages Functions + D1 · **Node `>=22.12.0`**
+
+> **Domain status:** `perfectbite.co.ke` is unavailable and `perfectbite.com` is
+> parked. `perfectbite254.com` is the preferred candidate but is **not yet
+> confirmed registered** — nothing is pointed at it until it is registered and
+> attached in Cloudflare Pages (see `OPERATIONS.md` §2.1). `wrangler.toml` keeps
+> `SITE_URL` on the origin the site is really served from, and
+> `tools/preflight.mjs` rejects any unowned origin.
 
 ---
 
@@ -139,3 +146,8 @@ tests/                      api, seo, ui-render, production-readiness, audit
 | Staff (`pb_staff`) cannot reach any `/api/admin/*` endpoint, and owner (`pb_owner`) is isolated from `/api/staff/*` | `tests/api.test.mjs`, `tests/audit.test.mjs` |
 | Central pricing save updates bootstrap/checkout/new orders while preserving historical order snapshots | `tests/api.test.mjs` |
 | Production rejects `admin` / `0000`, fails closed when owner is unprovisioned, and `0008` purges legacy defaults | `tools/test-production.mjs`, `tests/production-readiness.test.mjs` |
+| No automatic M-Pesa prompt is promised unless `PAYSTACK_SECRET_KEY` is present; with nothing configured the customer gets an honest message and the order is never stranded (`payments_not_configured`, manual claim path stays open) | `tools/test-production.mjs`, `tests/production-readiness.test.mjs` |
+| A customer M-Pesa claim never marks an order paid; only owner verification or a signed Paystack webhook/verify does (receipts are globally unique, amount + currency + order binding enforced) | `tests/production-readiness.test.mjs`, `tests/api.test.mjs` |
+| Contact details are validated, normalised to Kenyan format, and blank/broken values are hidden instead of rendered as dead WhatsApp/call links | `tests/production-readiness.test.mjs` |
+| `/api/health` separates infrastructure health (`ok`) from owner configuration (`readiness.ready`), classifying each issue as `owner-config` or `deployment` | `tests/production-readiness.test.mjs`, `tools/test-production.mjs` |
+| Local, preview and production stay on separate D1 databases and environments; remote commands must name `--env production`; no unowned origin may be published as canonical | `tools/preflight.mjs`, `tests/production-readiness.test.mjs` |

@@ -7,6 +7,7 @@
  *   • an active, unrevoked staff / owner session.
  */
 import {
+  ApiError,
   ok,
   readJson,
   badRequest,
@@ -17,7 +18,8 @@ import {
   assertSameOrigin,
   json,
 } from '../http';
-import { getSettings, normalizeOrderId, normalizePhone, resolveHelpPhone } from '../catalog';
+import { getSettings, normalizeOrderId, normalizePhone } from '../catalog';
+import { contactActions, paymentReadiness } from '../readiness';
 import { group, type Handler, type Ctx } from '../route';
 import {
   claimCustomerReceipt,
@@ -95,13 +97,15 @@ const getOrder: Handler = async (ctx) => {
   const { order, items, viewer } = await requireViewer(ctx);
   const settings = await getSettings(ctx.env);
   const offlinePayments = settings.offline === '1';
+  const payments = paymentReadiness(ctx.env, settings);
+  const contact = contactActions(settings);
   const mpesa = {
-    till: settings.mpesa_till ?? '',
-    paybill: settings.mpesa_paybill ?? '',
+    till: payments.till,
+    paybill: payments.paybill,
     account: settings.mpesa_account ?? '',
     instructions: settings.mpesa_instructions ?? '',
-    pochi: settings.mpesa_pochi ?? '',
-    helpPhone: resolveHelpPhone(settings),
+    pochi: payments.pochi,
+    helpPhone: contact.helpPhone,
   };
   // Config values are normalised digits/phones (they are validated at write
   // time); encode them anyway so the ETag is always a safe quoted string.
@@ -118,10 +122,33 @@ const getOrder: Handler = async (ctx) => {
       ok: true,
       order: pub,
       canPay: viewer.canPay,
-      paystackLive: stkLive(ctx.env),
+      paystackLive: payments.stkLive,
       offlinePayments,
       mpesa,
       privileged: viewer.privileged,
+      /**
+       * What this deployment can actually do about payment, so the tracker
+       * never promises an M-Pesa prompt that cannot be sent, and never hides
+       * the only route a customer has to prove they paid.
+       */
+      payment: {
+        state: payments.state,
+        stkLive: payments.stkLive,
+        manualDetailsConfigured: payments.manualDetailsConfigured,
+        customerCanPay: payments.customerCanPay,
+        customerCanClaim: payments.customerCanClaim,
+        message: payments.customerMessage,
+      },
+      /** Contact actions that exist; empty strings mean "render nothing". */
+      contact: {
+        whatsapp: contact.whatsapp,
+        phone: contact.phone,
+        whatsappLink: contact.whatsappLink,
+        phoneLink: contact.phoneLink,
+        helpPhone: contact.helpPhone,
+        helpLink: contact.helpLink,
+        configured: contact.configured,
+      },
     },
     { cacheSeconds: 0, headers: { etag } },
   );
@@ -165,12 +192,65 @@ const lookup: Handler = async ({ request, env }) => {
 /* -------------------------------------------------------------------------- */
 /* POST /api/orders/:id/prompt  — "Resend M-Pesa prompt"                      */
 /* -------------------------------------------------------------------------- */
+/**
+ * Really sends the STK prompt (and is rate limited exactly like `/pay`, so it
+ * cannot be used to bypass that budget). With no Paystack secret on this
+ * deployment it refuses instead of silently counting a prompt that was never
+ * sent — a counter increment must never read as "check your phone".
+ */
 const prompt: Handler = async (ctx) => {
   assertSameOrigin(ctx.request, ctx.env);
+  const ip = clientIp(ctx.request);
+  await enforce(
+    ctx.env,
+    `pay:${ip}`,
+    LIMITS.pay.limit,
+    LIMITS.pay.window,
+    'Too many payment attempts.',
+  );
+
   const { order, viewer } = await requireViewer(ctx);
   if (!viewer.canPay) throw forbidden('Only the customer can request a prompt here.');
-  const count = await recordPrompt(ctx.env, order.id, viewer.actor, clientIp(ctx.request));
-  return ok({ promptsSent: count }, { cacheSeconds: 0 });
+  if (order.cancelled_at) throw conflict('This order was cancelled.');
+  if (order.status !== 2) throw conflict('This pack is not waiting for payment.');
+
+  const settings = await getSettings(ctx.env);
+  const payments = paymentReadiness(ctx.env, settings);
+  if (!payments.stkLive) {
+    const contact = contactActions(settings);
+    throw new ApiError(
+      409,
+      payments.manualDetailsConfigured
+        ? 'No prompt was sent: automated M-Pesa is not switched on. Use the Lipa na M-Pesa details on this page and paste your confirmation code.'
+        : `No prompt was sent: automated M-Pesa is not switched on and no M-Pesa details are published. The kitchen will call you on ${order.customer_phone} to arrange payment.${
+            contact.helpPhone ? ` Need it now? Call ${contact.helpPhone}.` : ''
+          }`,
+      'payments_not_configured',
+    );
+  }
+
+  const charge = await triggerCharge(ctx.env, order);
+  if (!charge.ok) throw conflict(charge.message);
+
+  const count = await recordPrompt(ctx.env, order.id, viewer.actor, ip);
+  await ctx.env.DB.prepare(
+    `UPDATE orders
+        SET payment_ref = COALESCE(?, payment_ref), updated_at = ?
+      WHERE id = ? AND status = 2 AND cancelled_at IS NULL`,
+  )
+    .bind(charge.reference ?? null, Date.now(), order.id)
+    .run();
+  await audit(ctx.env, viewer.actor, 'order.pay.prompt', order.id, charge.state, ip);
+
+  return ok(
+    {
+      promptsSent: count,
+      reference: charge.reference ?? null,
+      state: charge.state,
+      message: charge.message,
+    },
+    { cacheSeconds: 0 },
+  );
 };
 
 /* -------------------------------------------------------------------------- */
@@ -192,10 +272,23 @@ const pay: Handler = async (ctx) => {
   if (order.cancelled_at) throw conflict('This order was cancelled.');
   if (order.status !== 2) throw conflict('This pack is not waiting for payment.');
 
-  if (!stkLive(ctx.env)) {
-    throw conflict(
-      'Automated M-Pesa prompts are not switched on yet. Use the Lipa na M-Pesa options shown on this page, or call the help line.',
-    );
+  const settings = await getSettings(ctx.env);
+  const payments = paymentReadiness(ctx.env, settings);
+  if (!payments.stkLive) {
+    /*
+     * No Paystack secret on this deployment: never pretend a prompt is on its
+     * way. Point the customer at what *is* configured — published Lipa na
+     * M-Pesa details, a help line, or (nothing configured) the kitchen calling
+     * them — and flag the gap for the owner in /api/health + /admin.
+     */
+    const contact = contactActions(settings);
+    const where = payments.manualDetailsConfigured
+      ? 'Use the Lipa na M-Pesa details on this page, then paste your M-Pesa confirmation code so the kitchen can verify it.'
+      : 'The shop has not published M-Pesa payment details yet, so the kitchen will call you on the number you ordered with to arrange payment.';
+    const help = contact.helpPhone
+      ? ` Need it now? Call ${contact.helpPhone}.`
+      : ' You can also reach the shop from the contact options on this page.';
+    throw new ApiError(409, `${where}${help}`, 'payments_not_configured');
   }
 
   const charge = await triggerCharge(ctx.env, order);
@@ -273,7 +366,13 @@ const payOtp: Handler = async (ctx) => {
   const { order, viewer } = await requireViewer(ctx);
   if (!viewer.canPay) throw forbidden('Only the customer can confirm this prompt.');
   if (order.status !== 2) throw conflict('This pack is not waiting for payment.');
-  if (!stkLive(ctx.env)) throw conflict('Payments are not switched on.');
+  if (!stkLive(ctx.env)) {
+    throw new ApiError(
+      409,
+      'Automated M-Pesa prompts are not switched on, so there is no prompt to confirm. Use the Lipa na M-Pesa details on this page, or contact the shop.',
+      'payments_not_configured',
+    );
+  }
 
   const body = await readJson<{ otp?: string; reference?: string }>(ctx.request);
   const otp = String(body.otp ?? '').trim();
@@ -294,7 +393,13 @@ const payOtp: Handler = async (ctx) => {
       verified.ok &&
       verified.status === 'success' &&
       verified.currency === 'KES' &&
-      verified.amountMinor === order.total * 100
+      verified.amountMinor === order.total * 100 &&
+      /*
+       * Bind the verified transaction to *this* order: a successful Paystack
+       * reference belonging to a different order must never pay this one,
+       * even when the amounts happen to match.
+       */
+      (!verified.orderId || verified.orderId === order.id)
     ) {
       const paid = await markPaid(ctx.env, order.id, {
         receipt: reference.toUpperCase().slice(0, 40),
@@ -326,7 +431,13 @@ const payVerify: Handler = async (ctx) => {
       { cacheSeconds: 0 },
     );
   }
-  if (!stkLive(ctx.env)) throw conflict('Automated M-Pesa verification is not switched on.');
+  if (!stkLive(ctx.env)) {
+    throw new ApiError(
+      409,
+      'Automated M-Pesa verification is not switched on. If you already paid, paste your M-Pesa confirmation code on this page for the kitchen to verify.',
+      'payments_not_configured',
+    );
+  }
 
   const body = await readJson<{ reference?: string }>(ctx.request).catch(() => ({
     reference: undefined,

@@ -84,6 +84,66 @@ function resolveMpesa(mpesa) {
 }
 
 /**
+ * What this deployment can really do about payment (`payment` on the order
+ * payload). Older payloads fall back to the same rules the server applies, so
+ * the tracker never promises an M-Pesa prompt that cannot be sent and never
+ * hides the customer's only way to prove they paid.
+ */
+function resolvePayment(opts, mpesa) {
+  const p = opts?.payment ?? null;
+  const hasManual = Boolean(mpesa.pochi || mpesa.till || mpesa.paybill);
+  if (p && typeof p === 'object') {
+    const stkLive = p.stkLive === true || state.boot?.paystackLive === true;
+    const manualDetails = p.manualDetailsConfigured === true || hasManual;
+    return {
+      stkLive,
+      manualDetails,
+      customerCanPay: p.customerCanPay === true || stkLive || manualDetails,
+      customerCanClaim: p.customerCanClaim === true || manualDetails || !stkLive,
+      message: String(p.message ?? ''),
+      state: String(p.state ?? ''),
+    };
+  }
+  const stkLive = state.boot?.paystackLive === true;
+  return {
+    stkLive,
+    manualDetails: hasManual,
+    customerCanPay: stkLive || hasManual,
+    customerCanClaim: hasManual || !stkLive,
+    message: String(state.boot?.settings?.paymentMessage ?? ''),
+    state: String(state.boot?.settings?.paymentState ?? ''),
+  };
+}
+
+/**
+ * Contact actions that actually work: server-generated links first, then the
+ * boot payload, and nothing at all when no number normalises — so a customer is
+ * never pointed at an unconfigured WhatsApp line.
+ */
+function resolveContact(opts) {
+  const c = opts?.contact ?? {};
+  const s = state.boot?.settings ?? {};
+  const whatsapp = String(c.whatsapp ?? s.whatsapp ?? '').trim();
+  const phone = String(c.phone ?? s.phone ?? '').trim();
+  const helpPhone = String(c.helpPhone ?? s.helpPhone ?? '').trim();
+  const pick = (link, fallback) => {
+    if (typeof link === 'string') return link;
+    if (!fallback) return '';
+    const digits = String(fallback).replace(/\D/g, '');
+    return /^0[17]\d{8}$/.test(digits) ? `https://wa.me/254${digits.slice(1)}` : '';
+  };
+  return {
+    whatsapp,
+    phone,
+    helpPhone,
+    whatsappLink: pick(c.whatsappLink, whatsapp),
+    phoneLink: typeof c.phoneLink === 'string' ? c.phoneLink : phone ? keLinks(phone).dial : '',
+    helpLink: typeof c.helpLink === 'string' ? c.helpLink : helpPhone ? keLinks(helpPhone).dial : '',
+    configured: c.configured === true || Boolean(whatsapp || phone),
+  };
+}
+
+/**
  * "Please wait for your M-Pesa message to be confirmed…" — shown while the
  * prompt is pending and after a manual code is submitted. Points the customer
  * at the help line the owner set in /admin/mpesa (falling back to WhatsApp/
@@ -125,9 +185,11 @@ function lipaOptionsList(mpesa, order) {
   return `<ul class="lipa-list" style="margin:8px 0 4px;padding-left:20px;display:grid;gap:8px">${rows.join('')}</ul>`;
 }
 
-function manualMpesaBlock(order, capability, mpesa) {
-  const hasManual = Boolean(mpesa.pochi || mpesa.till || mpesa.paybill);
-  if (!hasManual && !order.claimedReceipt && state.boot?.paystackLive) return '';
+function manualMpesaBlock(order, capability, mpesa, payment) {
+  const pay = payment ?? resolvePayment({}, mpesa);
+  const hasManual = pay.manualDetails;
+  if (!hasManual && !order.claimedReceipt && pay.stkLive) return '';
+  if (!hasManual && !order.claimedReceipt && !pay.customerCanClaim) return '';
 
   if (order.claimedReceipt) {
     return `<div class="pay-state">
@@ -169,6 +231,8 @@ export function trackerView(order, opts = {}) {
   const capability = access.get(order.id) ?? (opts.token ? { token: opts.token } : null);
   const promptSent = order.promptsSent > 0;
   const mpesa = resolveMpesa(opts.mpesa);
+  const pay = resolvePayment(opts, mpesa);
+  const contact = resolveContact(opts);
 
   let action = '';
 
@@ -184,15 +248,14 @@ export function trackerView(order, opts = {}) {
       <a class="btn line sm" href="/order">Place a new order</a>
     </div>`;
   } else if (s === 0 || s === 1) {
-    const manualReady = Boolean(mpesa.pochi || mpesa.till || mpesa.paybill);
-    action = state.boot?.paystackLive
+    action = pay.stkLive
       ? `<p class="muted">We’ll send the M-Pesa prompt the moment your pack is ready. Nothing to do for now.</p>`
-      : manualReady
+      : pay.manualDetails
         ? `<p class="muted">Your pack is being prepared. When it is ready this page shows the exact amount and the Lipa na M-Pesa details. Nothing to pay yet.</p>`
         : `<p class="muted">Your pack is being prepared. The kitchen will contact you on ${esc(order.customer.phone)} to arrange M-Pesa payment. Nothing to pay yet.</p>`;
   } else if (s === 2) {
     const label = `${promptSent ? 'Resend' : 'Send'} M-Pesa prompt (${ksh(order.total)})`;
-    if (state.boot?.paystackLive) {
+    if (pay.stkLive) {
       action = `
         <button class="btn go wide" data-act="pay" data-arg="${esc(order.id)}" ${capability ? '' : 'disabled'}>${label}</button>
         ${
@@ -218,11 +281,26 @@ export function trackerView(order, opts = {}) {
                  </div></div>`
               : ''
         }
-        ${manualMpesaBlock(order, capability, mpesa)}`;
+        ${manualMpesaBlock(order, capability, mpesa, pay)}`;
     } else {
+      /* No automated prompt on this deployment. Say plainly what the customer
+         can do — and when nothing is published either, keep the code form so
+         the order is never stranded without a way to prove payment. */
+      const noDetails = pay.customerCanPay
+        ? ''
+        : `<div class="pay-state">
+             <b>Your pack is ready (${ksh(order.total)}) — M-Pesa details are not on this page yet</b>
+             <p class="small">The shop has not published its M-Pesa payment details, so we cannot take payment here. The kitchen will call you on ${esc(
+               order.customer.phone,
+             )} to arrange payment, and your rider is released as soon as it is verified.</p>
+           </div>`;
+      const manual = manualMpesaBlock(order, capability, mpesa, pay);
       action =
-        manualMpesaBlock(order, capability, mpesa) ||
-        `<p class="small">Your pack is weighed and ready (${ksh(order.total)}). Contact us below to complete M-Pesa payment and dispatch your rider.</p>`;
+        (noDetails || manual
+          ? `${noDetails}${manual}`
+          : `<p class="small">Your pack is weighed and ready (${ksh(
+              order.total,
+            )}). Contact us below to complete M-Pesa payment and dispatch your rider.</p>`);
     }
   } else if (s === 3) {
     action = `<p>M-Pesa receipt <b>${esc(order.receipt)}</b><br>Waiting for the kitchen to hand your pack to a rider.</p>`;
@@ -236,16 +314,21 @@ export function trackerView(order, opts = {}) {
       <a class="btn line" href="/order">See all packs</a></div>`;
   }
 
-  const supportWhatsApp = state.boot?.settings?.whatsapp;
-  const helpRaw = mpesa.helpPhone;
+  /* Support actions: only ever render a link the shop has actually configured. */
+  const helpRaw = contact.helpPhone || mpesa.helpPhone;
   const help = helpRaw ? keLinks(helpRaw) : null;
-  const supportBtn = help
-    ? `<a class="btn line" href="tel:${esc(help.dial)}">Call help line ${esc(help.pretty)}</a>`
-    : supportWhatsApp
-      ? `<a class="btn line" target="_blank" rel="noopener" href="https://wa.me/254${esc(String(supportWhatsApp).slice(1))}?text=${encodeURIComponent(
+  const helpDial = contact.helpLink && contact.helpLink.startsWith('tel:') ? contact.helpLink : help?.dial ?? '';
+  const whatsappLink = contact.whatsappLink;
+  const phoneLink = contact.phoneLink;
+  const supportBtn = helpDial
+    ? `<a class="btn line" href="${esc(helpDial)}">Call help line ${esc(help ? help.pretty : helpRaw)}</a>`
+    : whatsappLink
+      ? `<a class="btn line" target="_blank" rel="noopener" href="${esc(whatsappLink)}?text=${encodeURIComponent(
           `Hi Perfect Bite 254, about order ${order.id}`,
         )}">WhatsApp support</a>`
-      : btn('support', 'Get help', 'line');
+      : phoneLink
+        ? `<a class="btn line" href="${esc(phoneLink)}">Call ${esc(contact.phone)}</a>`
+        : btn('support', 'Get help', 'line');
 
   const live = !cancelled && s < 5;
   const orderedAt = order.times?.[0];

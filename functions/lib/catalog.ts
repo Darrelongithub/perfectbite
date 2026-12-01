@@ -39,6 +39,10 @@ export async function setSetting(
  * confirmation SMS: the dedicated help line the owner set in /admin/mpesa,
  * otherwise the storefront phone, otherwise WhatsApp. Empty when nothing
  * is configured (callers then hide the line).
+ *
+ * Kept as a convenience alias: the API publishes this through
+ * `contactActions().helpPhone` (functions/lib/readiness.ts), which applies the
+ * same chain plus link generation.
  */
 export function resolveHelpPhone(settings: Record<string, string>): string {
   return (

@@ -25,7 +25,17 @@ export function paystackMode(env: Env): 'live' | 'test' | 'unconfigured' {
   return 'test';
 }
 
-export type MpesaState = 'active' | 'manual' | 'awaiting';
+/**
+ *   active   — Paystack secret present: a real STK prompt can be sent.
+ *   manual   — no secret, but Pochi/Till/Paybill is published: the customer
+ *              pays from their phone and pastes the confirmation code.
+ *   receipts — nothing published to customers; only staff/owner may record a
+ *              receipt they verified by hand (`offline = 1`). A customer who
+ *              is not phoned by the kitchen has no way to pay, so this is a
+ *              configuration gap, not a working state.
+ *   awaiting — nothing configured at all.
+ */
+export type MpesaState = 'active' | 'manual' | 'receipts' | 'awaiting';
 
 export interface MpesaStatus {
   state: MpesaState;
@@ -35,7 +45,19 @@ export interface MpesaStatus {
   tillConfigured: boolean;
   paybillConfigured: boolean;
   pochiConfigured: boolean;
+  /** Lipa na M-Pesa details the customer is actually told to use. */
+  manualDetailsConfigured: boolean;
+  /** `offline = 1`: staff/owner may record a hand-verified receipt. */
   offlineEnabled: boolean;
+  /** An automated prompt or published manual details exist. */
+  customerCanPay: boolean;
+  /**
+   * The customer may paste a confirmation code for the kitchen to verify:
+   * when Lipa na M-Pesa details are published, when the owner has switched
+   * manual receipts on, or when no automated rail exists (so an order is never
+   * stranded with no way to prove payment).
+   */
+  customerCanClaim: boolean;
 }
 
 /**
@@ -53,14 +75,22 @@ export function mpesaStatus(
   const paybillConfigured = Boolean((settings.mpesa_paybill ?? '').trim());
   const pochiConfigured = Boolean((settings.mpesa_pochi ?? '').trim());
   const offlineEnabled = settings.offline === '1';
-  const manual = tillConfigured || paybillConfigured || pochiConfigured || offlineEnabled;
-  const state: MpesaState = live ? 'active' : manual ? 'manual' : 'awaiting';
+  const manualDetailsConfigured = tillConfigured || paybillConfigured || pochiConfigured;
+  const state: MpesaState = live
+    ? 'active'
+    : manualDetailsConfigured
+      ? 'manual'
+      : offlineEnabled
+        ? 'receipts'
+        : 'awaiting';
   const label =
     state === 'active'
       ? `Active — automated M-Pesa STK push (${mode} mode)`
       : state === 'manual'
-        ? 'Manual M-Pesa configured (Lipa na M-Pesa) — awaiting Paystack secret for automated STK'
-        : 'Awaiting setup — add Pochi la Biashara, Till or Paybill below and set the Paystack secret';
+        ? 'Manual M-Pesa — customers pay with the Lipa na M-Pesa details below and paste their confirmation code. Add PAYSTACK_SECRET_KEY for automated STK prompts.'
+        : state === 'receipts'
+          ? 'Staff can record M-Pesa receipts, but no Pochi/Till/Paybill is published — customers have no payment details. Add one below.'
+          : 'Awaiting setup — add Pochi la Biashara, Till or Paybill below, or set PAYSTACK_SECRET_KEY for automated STK push';
   return {
     state,
     label,
@@ -69,7 +99,10 @@ export function mpesaStatus(
     tillConfigured,
     paybillConfigured,
     pochiConfigured,
+    manualDetailsConfigured,
     offlineEnabled,
+    customerCanPay: live || manualDetailsConfigured,
+    customerCanClaim: manualDetailsConfigured || offlineEnabled || !live,
   };
 }
 

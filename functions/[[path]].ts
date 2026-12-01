@@ -11,6 +11,8 @@ import { hasProvisionedOwner, hasSessionSecret } from './lib/crypto';
 import { dispatch } from './lib/route';
 import { applySecurityHeaders, fail, json } from './lib/http';
 import { paystackMode, stkLive } from './lib/paystack';
+import { getSettings } from './lib/catalog';
+import { buildReadiness, publicReadinessSummary } from './lib/readiness';
 import {
   renderMissing,
   renderProductPage,
@@ -81,15 +83,19 @@ export const onRequest: PagesFunction<Env & { ASSETS: Fetcher }> = async (
     if (url.pathname === '/api/health') {
       let db = 'ok';
       let adminConfigured = false;
+      let settings: Record<string, string> = {};
       try {
         await env.DB.prepare('SELECT 1').first();
         adminConfigured = await hasProvisionedOwner(env);
+        settings = await getSettings(env);
       } catch {
         db = 'error';
       }
       const sessionConfigured = hasSessionSecret(env);
+      const readiness = publicReadinessSummary(buildReadiness(env, settings));
       return json(
         {
+          /** Infrastructure health: database reachable + sessions signable. */
           ok: db === 'ok' && sessionConfigured,
           db,
           environment: env.ENVIRONMENT || 'production',
@@ -97,6 +103,13 @@ export const onRequest: PagesFunction<Env & { ASSETS: Fetcher }> = async (
           adminConfigured,
           paystackLive: stkLive(env),
           paystackMode: paystackMode(env),
+          /**
+           * Owner-configuration readiness, reported separately from `ok`:
+           * `ready: false` with `ok: true` means the build is fine and the
+           * owner still has to configure payments and/or a support contact.
+           * Issue `kind` says which ("owner-config" vs "deployment").
+           */
+          readiness,
           time: Date.now(),
         },
         { cacheSeconds: 0 },

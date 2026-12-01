@@ -38,7 +38,10 @@ database_id = "REPLACE_WITH_PREVIEW_D1_UUID"
 
 [env.preview.vars]
 ENVIRONMENT = "preview"
-SITE_URL = "https://preview.perfectbite.co.ke"
+# Preview deployments are served at <hash>.perfectbite.pages.dev and are not
+# public. Canonical/OG URLs point at the public origin so staging pages are
+# never indexed as duplicates of the real site.
+SITE_URL = "https://perfectbite.pages.dev"
 PAYSTACK_PUBLIC_KEY = ""
 
 # Production deployment (`main` branch) — strict exact-origin checks & dedicated D1
@@ -46,10 +49,30 @@ PAYSTACK_PUBLIC_KEY = ""
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "perfectbite-prod"
-# Replace with the real UUID from `npx wrangler d1 create perfectbite-prod` before running `npm run deploy:prod`.
+# Paste the real UUID from `npx wrangler d1 create perfectbite-prod` here before
+# running `npm run deploy:prod`, OR keep the binding in the Cloudflare Pages
+# dashboard (Settings → Functions → D1 database bindings) and deploy with
+# `npm run deploy:prod:dashboard` (preflight --prod --dashboard-bindings), which
+# tells the gate you have verified the binding there. Never invent a UUID, and
+# never point this at the local/preview database.
 database_id = "REPLACE_WITH_PRODUCTION_D1_UUID"
 
 [env.production.vars]
 ENVIRONMENT = "production"
-SITE_URL = "https://perfectbite.co.ke"
+# Canonical public origin. This is where customers actually are today; it drives
+# canonical URLs, Open Graph images, sitemap absolute URLs, the Paystack webhook
+# URL shown in /admin/mpesa and the extra origin accepted by the CSRF check.
+#
+# Switching to a custom domain (only once the domain is registered AND added in
+# Cloudflare Pages → Custom domains):
+#   1. Register/transfer the domain (candidate: perfectbite254.com) and point it
+#      at the Pages project (Custom domains → Set up a custom domain).
+#   2. Wait for the certificate to issue and confirm https://<domain> serves the
+#      site before changing anything here.
+#   3. Update SITE_URL below to the new origin (https only, no trailing slash).
+#   4. Update the Paystack webhook URL in the Paystack dashboard to
+#      https://<domain>/api/webhooks/paystack, then redeploy (`npm run deploy:prod`).
+#   5. Keep the old origin working for a while: add it as a second Pages custom
+#      domain instead of dropping it, so saved tracking links keep resolving.
+SITE_URL = "https://perfectbite.pages.dev"
 PAYSTACK_PUBLIC_KEY = ""

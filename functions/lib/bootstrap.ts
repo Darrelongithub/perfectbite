@@ -4,10 +4,16 @@
  * Returns only public catalogue, Nairobi delivery areas, M-Pesa customer
  * instructions, and storefront contact settings — never credentials, orders,
  * or internal revenue data.
+ *
+ * Contact values published here are sanitised through `contactActions()`: a
+ * blank or unnormalisable number is published as '' (and its link as ''), so
+ * the storefront, footer, /contact page and tracker can never render a dead
+ * `wa.me`/`tel:` action or send a customer to a WhatsApp number the shop does
+ * not monitor. The owner still sees the raw stored value in /admin/settings.
  */
 import type { Env } from './types';
-import { getSettings, listAreas, listProducts, resolveHelpPhone, toPublicProduct } from './catalog';
-import { stkLive } from './paystack';
+import { getSettings, listAreas, listProducts, toPublicProduct } from './catalog';
+import { contactActions, paymentReadiness } from './readiness';
 import { getOverdueSettings } from './orders';
 import { pricingTokens } from '../../src/pricing.js';
 
@@ -19,19 +25,15 @@ export async function buildBootstrap(env: Env) {
     getOverdueSettings(env),
   ]);
 
-  const paystackLive = stkLive(env);
-  const mpesaTill = settings.mpesa_till ?? '';
-  const mpesaPaybill = settings.mpesa_paybill ?? '';
+  const payments = paymentReadiness(env, settings);
+  const contact = contactActions(settings);
+  const mpesaTill = payments.till;
+  const mpesaPaybill = payments.paybill;
   const mpesaAccount = settings.mpesa_account ?? 'Perfect Bite';
-  const mpesaPochi = settings.mpesa_pochi ?? '';
-  const helpPhone = resolveHelpPhone(settings);
-  const manualPaymentEnabled =
-    settings.offline === '1' ||
-    Boolean(mpesaTill.trim()) ||
-    Boolean(mpesaPaybill.trim()) ||
-    Boolean(mpesaPochi.trim());
+  const mpesaPochi = payments.pochi;
+  const manualPaymentEnabled = payments.manualDetailsConfigured;
   const pricing = pricingTokens(products, areaRows, {
-    live: paystackLive,
+    live: payments.stkLive,
     till: mpesaTill,
     paybill: mpesaPaybill,
     pochi: mpesaPochi,
@@ -44,18 +46,25 @@ export async function buildBootstrap(env: Env) {
     pricing,
     expectedMinutes: overdue.expectedMinutes,
     settings: {
-      whatsapp: settings.whatsapp ?? '',
-      phone: settings.phone ?? '',
+      whatsapp: contact.whatsapp,
+      phone: contact.phone,
+      whatsappLink: contact.whatsappLink,
+      phoneLink: contact.phoneLink,
+      helpLink: contact.helpLink,
+      contactConfigured: contact.configured,
       deliveryNote: settings.delivery_note ?? 'Nairobi delivery. The fee for your area is shown at checkout.',
       mpesaTill,
       mpesaPaybill,
       mpesaAccount,
       mpesaInstructions: settings.mpesa_instructions ?? '',
       mpesaPochi,
-      helpPhone,
+      helpPhone: contact.helpPhone,
       manualPaymentEnabled,
+      paymentState: payments.state,
+      customerCanPay: payments.customerCanPay,
+      paymentMessage: payments.customerMessage,
     },
-    paystackLive,
+    paystackLive: payments.stkLive,
     serverTime: Date.now(),
   };
 }

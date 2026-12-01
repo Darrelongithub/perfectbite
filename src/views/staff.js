@@ -8,6 +8,25 @@
 import { state, ksh, clock, plural, since } from '../store.js';
 import { esc, btn, field, val, toast, icon } from '../ui.js';
 
+/**
+ * One line telling the order desk what payments this deployment really does.
+ * Mirrors `/api/staff/board` → `payments` (same rule as the storefront), and
+ * separates "customers have M-Pesa details" from "you may type in a receipt" —
+ * the two are configured independently and used to be conflated here.
+ */
+export function paymentSummaryLine(board = {}) {
+  const p = board.payments ?? {};
+  const stk = p.stkLive === true;
+  const manual = p.manualDetailsConfigured ?? board.manualMpesaConfigured ?? false;
+  const receipts = p.receiptEntryEnabled ?? board.offlinePayments ?? false;
+  const bits = [];
+  if (stk) bits.push('automated M-Pesa prompts on');
+  if (manual) bits.push('Lipa na M-Pesa details published');
+  if (receipts) bits.push('you may record a receipt');
+  if (!bits.length) return 'No customer payment method configured — ask the owner to set one in /admin/mpesa';
+  return `Payments: ${bits.join(' · ')}`;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Login                                                                      */
 /* -------------------------------------------------------------------------- */
@@ -240,11 +259,7 @@ export function staffDashboardView(board) {
       <p class="muted small" style="margin-top:24px">
         ${plural(counts.all ?? all.length, 'order')} in the last window ·
         Expected turnaround ${board.settings?.expectedMinutes ?? 90} min ·
-        ${
-          board.manualMpesaConfigured
-            ? 'Lipa na M-Pesa receipts are ON (Pochi/Till/Paybill)'
-            : 'Payment is confirmed by M-Pesa only'
-        }
+        ${paymentSummaryLine(board)}
       </p>
     </main>
   </div>`;

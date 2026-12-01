@@ -510,7 +510,12 @@ function render() {
       break;
     case 'track':
       if (!r.arg) main.innerHTML = trackLookupView(state.lookupError ?? '');
-      else if (trackedOrder) main.innerHTML = trackerView(trackedOrder, { mpesa: trackedMpesa });
+      else if (trackedOrder)
+        main.innerHTML = trackerView(trackedOrder, {
+          mpesa: trackedMpesa,
+          payment: trackedPayment,
+          contact: trackedContact,
+        });
       break;
     case 'kitchen':
       main.innerHTML = loadKitchen();
@@ -648,6 +653,8 @@ function mountWheel() {
 /* -------------------------------------------------------------------------- */
 let trackedOrder = null;
 let trackedMpesa = null;
+let trackedPayment = null;
+let trackedContact = null;
 /**
  * One request id per unchanged checkout. If the network drops after the server
  * created the order, pressing Place order again reuses this id and the server
@@ -670,8 +677,15 @@ async function openTracker(id, token) {
   const draw = (data) => {
     trackedOrder = data.order;
     if (data.mpesa) trackedMpesa = data.mpesa;
+    if (data.payment) trackedPayment = data.payment;
+    if (data.contact) trackedContact = data.contact;
     if (currentRoute.name !== 'track') return;
-    main.innerHTML = trackerView(data.order, { token: capability?.token, mpesa: data.mpesa });
+    main.innerHTML = trackerView(data.order, {
+      token: capability?.token,
+      mpesa: data.mpesa,
+      payment: data.payment,
+      contact: data.contact,
+    });
   };
 
   try {
@@ -1118,8 +1132,14 @@ async function refreshTracker(id) {
     const data = await api.getOrder(id, access.get(id) ?? {});
     trackedOrder = data.order;
     if (data.mpesa) trackedMpesa = data.mpesa;
+    if (data.payment) trackedPayment = data.payment;
+    if (data.contact) trackedContact = data.contact;
     if (currentRoute.name === 'track' && $('#main')) {
-      $('#main').innerHTML = trackerView(data.order, { mpesa: data.mpesa });
+      $('#main').innerHTML = trackerView(data.order, {
+        mpesa: data.mpesa,
+        payment: data.payment,
+        contact: data.contact,
+      });
     }
   } catch {
     /* polling will retry */

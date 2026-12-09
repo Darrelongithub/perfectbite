@@ -148,6 +148,12 @@ async function renderRoute(path, { viewportWidth = 1280, hash = '', storageInit 
 
 const hasServer = await serverUp();
 
+/** The live catalogue, so assertions follow admin edits instead of hardcoded names. */
+async function liveProducts() {
+  const boot = await (await fetch(`${BASE}/api/bootstrap`)).json();
+  return boot.products ?? [];
+}
+
 describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE} — run npm run dev` }, () => {
   test('the shell is small, hashed, free of inlined assets, and free of demo/banner bars', async () => {
     const html = await (await fetch(`${BASE}/checkout`)).text();
@@ -173,9 +179,12 @@ describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE}
   test('home renders the wheel, three flavours and pills without removed bloat', async () => {
     const { document, html, errors } = await renderRoute('/');
     const markup = html();
+    const products = await liveProducts();
     assert.ok(markup.includes('id="wheel"'), 'plate wheel missing');
-    assert.equal(document.querySelectorAll('.plate').length, 3, 'three plates expected');
-    assert.ok(markup.includes('Classic Pork Sausage'));
+    assert.equal(document.querySelectorAll('.plate').length, products.length, 'one plate per product');
+    for (const p of products) {
+      assert.ok(markup.includes(p.name) || markup.includes(p.short), `home should name ${p.name}`);
+    }
     assert.equal(document.querySelectorAll('.flavour-pills button').length, 3, 'flavour pills missing');
 
     assert.equal(document.getElementById('demoBar'), null, 'demo bar must not exist');
@@ -202,10 +211,11 @@ describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE}
   });
 
   test('shop, product, about, faq and contact render cleanly', async () => {
+    const products = await liveProducts();
     for (const [path, needle] of [
       ['/order', 'Order your packs'],
-      ['/product/chilli', 'Chilli Honey Pork Sausage'],
-      ['/about', 'Made by hand'],
+      [`/product/${products[1].id}`, products[1].name],
+      ['/about', 'About Perfect Bite 254'],
       ['/faq', 'Questions, answered'],
       ['/contact', 'Talk to us']
     ]) {
@@ -334,7 +344,7 @@ describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE}
     const markup = html();
 
     for (const [id, label] of [
-      ['difference', 'the supermarket contrast table'],
+      ['in-the-pack', 'the pack facts list'],
       ['packs', 'the flavour showcase'],
       ['cooking', 'the cooking guide'],
       ['faq', 'the buyer FAQ'],
@@ -343,9 +353,9 @@ describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE}
       assert.ok(document.getElementById(id), `${label} (#${id}) is missing from the landing page`);
     }
 
-    assert.ok(document.querySelectorAll('table.compare tbody tr').length >= 5, 'the comparison needs its rows');
-    assert.ok(markup.includes('Not supermarket sausages'));
-    assert.ok(markup.includes('Order Your Pack'), 'primary CTA missing');
+    assert.ok(document.querySelectorAll('.pack-facts div').length >= 4, 'the pack facts need their rows');
+    assert.ok(markup.includes('What is in a pack'));
+    assert.ok(markup.includes('Order your packs'), 'primary CTA missing');
     assert.ok(markup.includes('href="/order"'), 'the landing page must link to the fast order menu');
     assert.deepEqual(errors, []);
   });
@@ -354,7 +364,7 @@ describe('render smoke (DOM)', { skip: hasServer ? false : `no server on ${BASE}
     const { document, html, errors } = await renderRoute('/order');
     const markup = html();
     assert.ok(markup.includes('Order your packs'));
-    assert.equal(document.querySelectorAll('.order-card').length, 3, 'one card per flavour');
+    assert.equal(document.querySelectorAll('.order-card').length, (await liveProducts()).length, 'one card per pack');
     assert.ok(markup.includes('data-act="add"'), 'each card needs an add control');
     assert.ok(!document.querySelector('.compare'), 'the pitch belongs on /, not here');
     assert.deepEqual(errors, []);

@@ -1,7 +1,7 @@
 /**
  * Product detail page and static storefront pages (`/about`, `/faq`, `/contact`, 404).
  */
-import { DEFAULT_FAQ } from '../seo-copy.js';
+import { DEFAULT_FAQ, PACK, SERVING_NOTE, servingAlt } from '../seo-copy.js';
 import { pricingTokens, paymentFromBoot, paymentTokens, resolveFaq } from '../pricing.js';
 import { state, ksh } from '../store.js';
 import { esc, btn, field, qtyBox } from '../ui.js';
@@ -14,7 +14,7 @@ export function heroInfo(p) {
   return `<div class="info">
     <h1 aria-live="polite"><span class="swap">${esc(p.name)}</span></h1>
     <p class="price">${ksh(p.price)}</p>
-    <p>${esc(p.description)} 800&nbsp;g pack.</p>
+    <p>${esc(p.description)} ${PACK.weightLabel} pack, ${PACK.countLong}.</p>
     ${field(`note-${p.id}`, 'Special instructions', { hint: 'Anything the kitchen should know?', attrs: 'maxlength="120"' })}
     <div class="row">
       ${qtyBox('prod-qty', p.id, state.orderQty[p.id] ?? 1)}
@@ -56,17 +56,18 @@ export function productView(id) {
   const pay = paymentTokens(paymentFromBoot(state.boot));
 
   return `<div class="product" id="product-${esc(p.id)}">
-    <div class="art"><span><img src="${esc(p.img)}" alt="${esc(p.name)}"></span></div>
+    <div class="art"><span><img src="${esc(p.img)}" alt="${esc(servingAlt(p.name))}"></span><p class="serve">${esc(SERVING_NOTE)}</p></div>
     <div class="story">
       <h1>${esc(p.name)}</h1>
       <p class="price" style="color:var(--accent)">${ksh(p.price)}</p>
       <p>${esc(p.description)}</p>
       <ul class="facts">
-        <li><span>Pack size</span><b>800 g</b></li>
-        <li><span>Meat</span><b>${esc(p.meat)}</b></li>
-        <li><span>Ways to cook</span><b>Grill, pan-fry or bake</b></li>
+        <li><span>What it is</span><b>Raw sausages, for you to cook</b></li>
+        <li><span>Pack size</span><b>${PACK.weightLabel}</b></li>
+        <li><span>How many</span><b>${PACK.countLong}</b></li>
+        <li><span>Ways to cook</span><b>Grill, pan fry or bake</b></li>
         <li><span>Payment</span><b>${esc(pay.paymentShort)}</b></li>
-        <li><span>Availability</span><b>${p.available ? 'In stock — same-day delivery' : 'Sold out today'}</b></li>
+        <li><span>Availability</span><b>${p.available ? 'In stock, ready for dispatch' : 'Sold out today'}</b></li>
       </ul>
       ${field(`note-${p.id}`, 'Special instructions', { hint: 'Anything the kitchen should know?', area: true, attrs: 'maxlength="120"' })}
       <div class="row">
@@ -87,15 +88,16 @@ export function productView(id) {
 /* Static pages                                                               */
 /* -------------------------------------------------------------------------- */
 export const aboutView = () => `<div class="wrap page">
-  <header><h1>Made by hand, fresh every day</h1></header>
+  <header><h1>About Perfect Bite 254</h1></header>
   <div class="cols2">
     <div class="stack" style="font-size:22px">
-      <p>We make every sausage by hand with our own spice mix, fresh every day in Nairobi.</p>
-      <p>You order online. We cook it fresh, and you pay by M-Pesa when your pack is ready.</p>
-      <p>No payment up front, no account, and no waiting on hold: your tracking page shows exactly where your pack is.</p>
-      <a class="btn go" href="/order">See the flavours</a>
+      <p>Perfect Bite 254 packs raw sausages in Nairobi. You cook them at home, the way you like them.</p>
+      <p>Every pack is ${PACK.weightLabel}, ${PACK.countLong}. The number in a pack depends on how each sausage is stuffed, so we describe packs by weight rather than promising an exact count.</p>
+      <p>You order online without an account. Your order number and tracking link show each step, from the pack being packed to the rider leaving with it, and you pay by M-Pesa when your pack is ready.</p>
+      <p>Cook them all the way through. The middle should be steaming hot, the juices should run clear and there should be no pink meat. If you have a probe thermometer, 75 °C in the thickest part is the target.</p>
+      <a class="btn go" href="/order">See the packs</a>
     </div>
-    <div class="art"><a href="/product/classic" aria-label="View Classic Pork Sausage"><img src="/img/classic.jpg" alt="Classic pork sausages on a dark plate"></a></div>
+    <div class="art"><a href="/order" aria-label="See the packs"><img src="/img/classic.jpg" alt="Serving suggestion, the sausages cooked and served with a roll and onion salad."></a><p class="serve">${esc(SERVING_NOTE)}</p></div>
   </div>
 </div>`;
 

@@ -119,6 +119,7 @@ if (!(await waitForServer(port))) {
 const suites = [
   { name: 'api (contract, security, money)', file: 'tests/api.test.mjs' },
   { name: 'seo (rendering, sitemap, structured data)', file: 'tests/seo.test.mjs' },
+  { name: 'storefront copy (raw wording, catalogue, public origin)', file: 'tests/storefront-copy.test.mjs' },
   { name: 'ui (rendered DOM, every route)', file: 'tests/ui-render.test.mjs' },
   { name: 'production readiness (CSP, validation, lifecycle)', file: 'tests/production-readiness.test.mjs' },
   // Last: it deliberately exhausts rate limits, toggles settings and stock,

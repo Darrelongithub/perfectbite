@@ -1,8 +1,8 @@
 # Perfect Bite 254
 
 The production storefront and back-of-house operating system for
-**Perfect Bite 254** — small-batch gourmet sausages made daily in Nairobi and
-run end-to-end from a phone.
+**Perfect Bite 254**, which packs raw sausages in Nairobi and runs the
+whole business end to end from a phone.
 
 Live at `https://perfectbite.pages.dev` · Cloudflare Pages + Pages Functions + D1 · **Node `>=22.12.0`**
 
@@ -12,6 +12,9 @@ Live at `https://perfectbite.pages.dev` · Cloudflare Pages + Pages Functions + 
 > attached in Cloudflare Pages (see `OPERATIONS.md` §2.1). `wrangler.toml` keeps
 > `SITE_URL` on the origin the site is really served from, and
 > `tools/preflight.mjs` rejects any unowned origin.
+>
+> Canonical, Open Graph, sitemap and JSON-LD URLs all derive from that one origin
+> (`src/site-url.js`); see `HANDOVER_STOREFRONT.md`.
 
 ---
 

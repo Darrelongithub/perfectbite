@@ -52,7 +52,7 @@ export async function buildBootstrap(env: Env) {
       phoneLink: contact.phoneLink,
       helpLink: contact.helpLink,
       contactConfigured: contact.configured,
-      deliveryNote: settings.delivery_note ?? 'Same-day across Nairobi · order before 5 pm',
+      deliveryNote: settings.delivery_note ?? 'Nairobi delivery. The fee for your area is shown at checkout.',
       mpesaTill,
       mpesaPaybill,
       mpesaAccount,

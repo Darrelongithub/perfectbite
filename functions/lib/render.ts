@@ -5,6 +5,7 @@
  * here — they get the bare shell plus `noindex` and `no-store`.
  */
 import type { Env, ProductRow } from './types';
+import { PACK, SERVING_NOTE, servingAlt } from '../../src/seo-copy.js';
 import {
   buildContext,
   esc,
@@ -92,7 +93,7 @@ export async function renderPublicPage(
     faqLd(ctx.faq),
   ];
 
-  const meta: MetaWithCtx = staticMeta(resolved.path, base);
+  const meta: MetaWithCtx = staticMeta(resolved.path, base, ctx.publicProducts);
   meta.ctx = ctx;
 
   let body: string;
@@ -135,8 +136,8 @@ export async function renderProductPage(
 
   const meta: MetaWithCtx = {
     path: `/product/${product.id}`,
-    title: `${product.name} — 800g fresh pack, Nairobi | Perfect Bite 254`,
-    description: `${product.description} 800 g pack, ${pub.available ? 'in stock and delivered same day in Nairobi' : 'currently sold out'}. Pay by M-Pesa only when your pack is packed.`,
+    title: `${product.name} | Raw sausage pack, Nairobi | Perfect Bite 254`,
+    description: `${(product.description || '').replace(/\.\s*$/, '')}. ${PACK.weightLabel} per pack, ${PACK.countLong}. ${pub.available ? 'In stock.' : 'Sold out today.'} Pay by M-Pesa when your pack is ready.`,
     h1: product.name,
     ogType: 'product',
     ogImage: product.img,
@@ -150,17 +151,20 @@ export async function renderProductPage(
   };
 
   const body = `<div class="wrap page product" id="product-${esc(product.id)}">
-  <img class="product-img" src="${esc(product.img)}" alt="${esc(product.name)}" width="800" height="600">
+  <div class="shot">
+    <img class="product-img" src="${esc(product.img)}" alt="${esc(servingAlt(product.name))}" width="800" height="600">
+    <p class="serve">${esc(SERVING_NOTE)}</p>
+  </div>
   <div>
     <h1>${esc(product.name)}</h1>
     <p class="price">KSh&nbsp;${product.price.toLocaleString('en-KE')}</p>
     <p>${esc(product.description)}</p>
     <dl class="facts">
-      <dt>Pack size</dt><dd>800&nbsp;g</dd>
-      <dt>Meat</dt><dd>${esc(product.meat)}</dd>
-      <dt>Ways to cook</dt><dd>Grill, pan-fry or bake</dd>
-      <dt>Payment</dt><dd>M-Pesa, when your pack is ready</dd>
-      <dt>Availability</dt><dd>${pub.available ? 'In stock — same-day delivery' : 'Sold out today'}</dd>
+      <dt>What it is</dt><dd>Raw sausages, for you to cook</dd>
+      <dt>Pack size</dt><dd>${PACK.weightLabel}</dd>
+      <dt>How many</dt><dd>${PACK.countLong}</dd>
+      <dt>Ways to cook</dt><dd>Grill, pan fry or bake</dd>
+      <dt>Availability</dt><dd>${pub.available ? 'In stock, ready for dispatch' : 'Sold out today'}</dd>
     </dl>
     <div class="row">
       ${

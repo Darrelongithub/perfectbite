@@ -13,6 +13,7 @@
  */
 import { state, ksh, clock, since } from '../store.js';
 import { esc, icon, btn, field, productImage } from '../ui.js';
+import { PACK } from '../seo-copy.js';
 
 const toggle = (act, arg, on, yes, no, label) =>
   `<button type="button" class="switch" data-act="${act}" data-arg="${esc(arg)}" aria-pressed="${on}" aria-label="${esc(
@@ -135,7 +136,7 @@ export function ownerToday(data = {}) {
         (data.flavours ?? [])
           .map(
             (f) =>
-              `<div class="bar"><span>${esc(f.name.replace(' Pork Sausage', ''))}</span><span><i style="display:block;width:${(f.packs / flavourMax) * 100}%"></i></span><b class="num">${f.packs}</b></div>`,
+              `<div class="bar"><span>${esc(f.name.replace(/\s*Sausage$/i, ''))}</span><span><i style="display:block;width:${(f.packs / flavourMax) * 100}%"></i></span><b class="num">${f.packs}</b></div>`,
           )
           .join('') || '<p class="muted">No packs sold yet.</p>'
       }
@@ -468,7 +469,7 @@ export function ownerMenu(data = {}) {
             ${productImage(p.img, '', 'width="84" height="84"')}
             <div class="stack" style="align-items:stretch">
               <div class="row between" style="flex-wrap:wrap;gap:8px">
-                <span class="badge">${ksh(p.price)} · 800 g</span>
+                <span class="badge">${ksh(p.price)} · ${PACK.weightLabel}</span>
                 <a class="link small" href="/admin/pricing">Change price →</a>
               </div>
               <div class="form-grid">

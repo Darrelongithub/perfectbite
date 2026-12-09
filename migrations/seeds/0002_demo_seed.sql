@@ -56,7 +56,7 @@ INSERT OR REPLACE INTO settings (key, value, is_public, updated_at) VALUES
   ('phone', '', 1, 1756000000000),
   ('offline', '0', 0, 1756000000000),
   ('expected_minutes', '90', 1, 1756000000000),
-  ('delivery_note', 'Same-day across Nairobi · order before 5 pm', 1, 1756000000000),
+  ('delivery_note', 'Nairobi delivery. The fee for your area is shown at checkout.', 1, 1756000000000),
   ('mpesa_pochi', '', 1, 1756000000000),
   ('help_phone', '', 1, 1756000000000);
 

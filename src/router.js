@@ -100,7 +100,7 @@ export function hashToPath(hash) {
 }
 
 export const TITLES = {
-  home: 'Handcrafted 800g Gourmet Sausages in Nairobi',
+  home: 'Raw sausages in Nairobi',
   order: 'Order your packs',
   product: 'Pack',
   checkout: 'Checkout',

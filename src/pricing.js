@@ -54,7 +54,7 @@ export function paymentTokens(payment = null) {
         : `Paybill ${paybill}`;
     return {
       paymentSentence: `When your pack is packed your tracking page shows the exact amount and the Lipa na M-Pesa details (${where}). Pay from your phone, then paste the M-Pesa confirmation code there so the kitchen can verify it and release your rider.`,
-      paymentPromise: `Nothing is charged now. You pay by M-Pesa when your pack is packed — the Lipa na M-Pesa details appear on your tracking page.`,
+      paymentPromise: `Nothing is charged now. You pay by M-Pesa when your pack is packed, and the Lipa na M-Pesa details appear on your tracking page.`,
       paymentShort: 'Pay by M-Pesa when ready',
       paymentStep:
         'Pay with the Lipa na M-Pesa details shown on your tracking page, paste the M-Pesa confirmation code, and the rider is released once the kitchen verifies it.',
@@ -116,7 +116,7 @@ export function pricingTokens(products = [], areas = [], payment = null) {
         ? 'priced daily'
         : priceFrom === priceTo
           ? `priced at ${money(priceFrom)}`
-          : `${money(priceFrom)}–${money(priceTo).replace(/^KSh\s?/, '')}`,
+          : `${money(priceFrom)} to ${money(priceTo).replace(/^KSh\s?/, '')}`,
     ...paymentTokens(payment),
   };
 }

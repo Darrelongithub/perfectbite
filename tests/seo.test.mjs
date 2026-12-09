@@ -71,9 +71,9 @@ function assertWellFormedXml(xml, label) {
 /* -------------------------------------------------------------------------- */
 
 const PUBLIC_PAGES = [
-  { path: '/', h1: /Gourmet Sausages in Nairobi/i, label: 'home', minWords: 200 },
+  { path: '/', h1: /Raw\b.*sausages/i, label: 'home', minWords: 200 },
   { path: '/order', h1: /Order your packs/i, label: 'order', minWords: 120 },
-  { path: '/about', h1: /Made by hand/i, label: 'about', minWords: 80 },
+  { path: '/about', h1: /About Perfect Bite 254/i, label: 'about', minWords: 80 },
   { path: '/faq', h1: /Questions, answered/i, label: 'faq', minWords: 120 },
   { path: '/contact', h1: /Talk to us/i, label: 'contact', minWords: 50 }
 ];
@@ -179,7 +179,7 @@ describe('server-rendered public pages', () => {
 describe('the streamlined sales page stands up without JavaScript', () => {
   test('every core section is in the server response and removed sections stay gone', async () => {
     const { text } = await get('/');
-    for (const id of ['top-hero', 'difference', 'packs', 'cooking', 'faq', 'order-cta']) {
+    for (const id of ['top-hero', 'in-the-pack', 'packs', 'cooking', 'faq', 'order-cta']) {
       assert.ok(text.includes(`id="${id}"`), `the server-rendered homepage is missing #${id}`);
     }
     assert.match(text, /class="hero hero-top/, 'the hero must use the same class the client renders');

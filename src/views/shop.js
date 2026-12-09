@@ -74,7 +74,7 @@ export function checkoutView() {
   return `<div class="wrap page">
   <header>
     <h1>Checkout</h1>
-    <p class="muted">Same-day delivery across Nairobi, or Pickup Mtaani.
+    <p class="muted">Delivery across Nairobi, or Pickup Mtaani. The fee for your area is shown below.
       ${me.has() ? '<button type="button" class="link" data-act="forget">Not you? Clear saved details</button>' : ''}
     </p>
   </header>
